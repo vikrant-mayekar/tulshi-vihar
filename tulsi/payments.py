@@ -29,6 +29,7 @@ class PaymentFrame(tk.Frame):
         super().__init__(master, bg=theme.PAPER)
         self.app = app
         self.ledger = ledger
+        self.company_id = app.company_id
         self.day = 1
         self.week = 1
         self.categories = []
@@ -64,7 +65,7 @@ class PaymentFrame(tk.Frame):
         export_text = "EXPORT MONTH" if self.ledger.kind in {"daily", "weekly"} else "EXPORT"
         FlatButton(bar, export_text, self._export, bg=theme.BRASS, hover=theme.BRASS_DARK).pack(side="right")
 
-        self.banner, self.banner_labels = ruled_banner(self, ["TULSI VIHAR", self.ledger.name, ""])
+        self.banner, self.banner_labels = ruled_banner(self, [self.app.company_name, self.ledger.name, ""])
         self.banner.pack(fill="x", padx=16)
 
         nav = tk.Frame(self, bg=theme.PAPER)
@@ -196,7 +197,7 @@ class PaymentFrame(tk.Frame):
         previous_ok, next_ok = self._nav_limits()
         self.prev_btn.set_enabled(previous_ok)
         self.next_btn.set_enabled(next_ok)
-        self.app.set_window_title(f"{self.ledger.name} — {sheet_title(year, month)}")
+        self.app.set_window_title(f"{self.app.company_name} — {self.ledger.name} — {sheet_title(year, month)}")
 
     def _nav_limits(self) -> tuple[bool, bool]:
         kind = self.ledger.kind
@@ -267,7 +268,7 @@ class PaymentFrame(tk.Frame):
         self.entries.clear()
         self.row_frames.clear()
         self.name_labels.clear()
-        self.categories = self.app.db.categories(self.ledger.id)
+        self.categories = self.app.db.categories(self.ledger.id, company_id=self.company_id)
         for index, category in enumerate(self.categories):
             bg = theme.PAPER if index % 2 == 0 else theme.WHITE
             row = tk.Frame(self.body, bg=bg)
@@ -342,11 +343,15 @@ class PaymentFrame(tk.Frame):
         return "break"
 
     def _save(self, category_id: int, paise: int | None) -> None:
-        self.app.db.set_payment(self.ledger.id, self._page_key(), category_id, paise)
+        self.app.db.set_payment(
+            self.ledger.id, self._page_key(), category_id, paise, company_id=self.company_id
+        )
         self.app.set_status("Saved")
 
     def _load_values(self) -> None:
-        stored = self.app.db.payment_amounts(self.ledger.id, self._page_key())
+        stored = self.app.db.payment_amounts(
+            self.ledger.id, self._page_key(), company_id=self.company_id
+        )
         for category in self.categories:
             self.entries[category.id].set_paise(stored.get(category.id))
         self._refresh_total()
@@ -408,7 +413,7 @@ class PaymentFrame(tk.Frame):
 
     def add_category_named(self, name: str) -> bool:
         try:
-            self.app.db.add_category(self.ledger.id, name)
+            self.app.db.add_category(self.ledger.id, name, company_id=self.company_id)
         except ValueError as exc:
             self.app.set_status(str(exc))
             return False
@@ -418,6 +423,8 @@ class PaymentFrame(tk.Frame):
         return True
 
     def _remove(self, category_id: int) -> None:
+        if not self.app.require_owner("remove lines"):
+            return
         category = next(item for item in self.categories if item.id == category_id)
         if not messagebox.askyesno(
             "Remove line",
@@ -446,12 +453,13 @@ class PaymentFrame(tk.Frame):
         if not self.commit_edits():
             return
         title = sheet_title(self.app.year, self.app.month)
+        company_slug = self.app.company_name.replace(" ", "-")
         slug = self.ledger.name.replace(" | ", "-").replace(" ", "-")
         path = filedialog.asksaveasfilename(
             parent=self,
             title="Export payments",
             defaultextension=".csv",
-            initialfile=f"Tulsi-Vihar-{slug}-{title}.csv",
+            initialfile=f"{company_slug}-{slug}-{title}.csv",
             filetypes=[("Excel CSV", "*.csv")],
         )
         if not path:
@@ -463,6 +471,7 @@ class PaymentFrame(tk.Frame):
             self.app.year,
             self.app.month,
             self.ledger.name,
+            company_id=self.company_id,
         )
         Path(path).write_text(text, encoding="utf-8-sig")
         scope = "the whole month" if self.ledger.kind in {"daily", "weekly"} else "this page"

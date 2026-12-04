@@ -218,8 +218,15 @@ def bind_mousewheel(widget: tk.Canvas, canvas: tk.Canvas) -> None:
     widget.bind("<Leave>", unbind)
 
 
-def ask_text(master: tk.Misc, title: str, label: str) -> str | None:
-    """Small modal for a new payment-line description. None if cancelled."""
+def ask_text(
+    master: tk.Misc,
+    title: str,
+    label: str,
+    *,
+    initial: str = "",
+    button_text: str = "ADD LINE",
+) -> str | None:
+    """Small modal for entering or editing text. None if cancelled."""
     dialog = tk.Toplevel(master)
     dialog.title(title)
     dialog.configure(bg=theme.PAPER)
@@ -230,7 +237,7 @@ def ask_text(master: tk.Misc, title: str, label: str) -> str | None:
     tk.Label(dialog, text=label, bg=theme.PAPER, fg=theme.INK, font=theme.ui(12)).pack(
         anchor="w", padx=18, pady=(16, 6)
     )
-    value = tk.StringVar()
+    value = tk.StringVar(value=initial)
     entry = tk.Entry(
         dialog,
         textvariable=value,
@@ -261,7 +268,7 @@ def ask_text(master: tk.Misc, title: str, label: str) -> str | None:
     FlatButton(buttons, "CANCEL", cancel, bg=theme.PAPER_DEEP, fg=theme.INK, hover=theme.LINE).pack(
         side="right"
     )
-    FlatButton(buttons, "ADD LINE", accept, bg=theme.HEADER, fg=theme.CREAM).pack(
+    FlatButton(buttons, button_text, accept, bg=theme.HEADER, fg=theme.CREAM).pack(
         side="right", padx=(0, 8)
     )
     entry.bind("<Return>", accept)
@@ -272,5 +279,56 @@ def ask_text(master: tk.Misc, title: str, label: str) -> str | None:
     y = parent.winfo_rooty() + 120
     dialog.geometry(f"+{x}+{y}")
     entry.focus_set()
+    entry.select_range(0, "end")
     dialog.wait_window()
     return chosen["text"]
+
+
+def sheet_switch_bar(
+    parent: tk.Misc,
+    app,
+    active: str,
+    *,
+    on_export: Callable[[], None] | None = None,
+) -> tk.Frame:
+    """Shared top action strip for Sales Data, Summary Report (1), and Online Sheets (2)-(4)."""
+    bar = tk.Frame(parent, bg=theme.PAPER)
+    FlatButton(bar, "←  BACK", app.show_home, bg=theme.HEADER, padx=12, pady=6).pack(side="left")
+
+    tabs = tk.Frame(bar, bg=theme.PAPER)
+    tabs.pack(side="left", padx=(14, 0))
+    items = (
+        ("sales", "SALES DATA", lambda: app.open_ledger("sales")),
+        ("summary", "(1) SUMMARY REPORT", app.open_summary),
+        ("digital", "(2) DIGITAL PAY", lambda: app.open_online("digital")),
+        ("dine_in", "(3) DINE-IN", lambda: app.open_online("dine_in")),
+        ("delivery", "(4) DELIVERY", lambda: app.open_online("delivery")),
+    )
+    for key, label, cmd in items:
+        is_active = key == active
+        bg = theme.BRASS if is_active else theme.PAPER_DEEP
+        fg = theme.CREAM if is_active else theme.INK
+        hover = theme.BRASS_DARK if is_active else theme.LINE
+        FlatButton(
+            tabs,
+            label,
+            cmd,
+            bg=bg,
+            fg=fg,
+            hover=hover,
+            font=theme.ui(10, "bold"),
+            padx=10,
+            pady=6,
+        ).pack(side="left", padx=(0, 6))
+
+    if on_export is not None:
+        FlatButton(
+            bar,
+            "EXPORT",
+            on_export,
+            bg=theme.BRASS,
+            hover=theme.BRASS_DARK,
+            padx=14,
+            pady=6,
+        ).pack(side="right")
+    return bar

@@ -12,10 +12,10 @@ from tulsi.exporting import sales_csv
 from tulsi.money import GST_PERCENT, format_rupees, gst_and_gross
 from tulsi.periods import days_in_month, format_date, is_sunday, sheet_title
 from tulsi import theme
-from tulsi.widgets import FlatButton, MoneyEntry, ruled_banner
+from tulsi.widgets import MoneyEntry, ruled_banner, sheet_switch_bar
 
-# key, header, typed by hand (GST and gross are calculated)
-COLUMNS: tuple[tuple[str, str, bool], ...] = (
+# key, default header, typed by hand (GST and gross are calculated)
+BASE_COLUMNS: tuple[tuple[str, str, bool], ...] = (
     ("net_sale", "NET\nSALE", True),
     ("gst", f"GST\n{GST_PERCENT}%", False),
     ("gross_sale", "GROSS\nSALE", False),
@@ -47,15 +47,36 @@ class SalesFrame(tk.Frame):
         self.app = app
         self.year = app.year
         self.month = app.month
+        self.company_id = app.company_id
         self.entries: dict[tuple[int, str], MoneyEntry] = {}
         self.gst_labels: dict[int, tk.Label] = {}
         self.gross_labels: dict[int, tk.Label] = {}
         self.total_labels: dict[str, tk.Label] = {}
+        self._custom_cols: dict[str, int] = {}
         self._saw_bad = False
+        self._build_columns()
         self._build()
         self._load()
-        self.app.set_window_title(f"Sales data — {sheet_title(self.year, self.month)}")
+        self.app.set_window_title(
+            f"{self.app.company_name} — Sales data — {sheet_title(self.year, self.month)}"
+        )
         self.app.set_status("GST and gross sale follow net sale. Enter moves down a column.")
+
+    def _build_columns(self) -> None:
+        db_cols = self.app.db.sales_columns(self.company_id)
+        labels_by_key = {c.field_key: c.label for c in db_cols}
+        cols: list[tuple[str, str, bool]] = []
+        for key, default_label, editable in BASE_COLUMNS:
+            if key in labels_by_key:
+                cols.append((key, labels_by_key[key], editable))
+            else:
+                cols.append((key, default_label, editable))
+        self._custom_cols.clear()
+        for col in db_cols:
+            if col.is_custom:
+                cols.append((col.field_key, col.label, True))
+                self._custom_cols[col.field_key] = col.id
+        self.columns = tuple(cols)
 
     def destroy(self) -> None:
         self.unbind_all("<MouseWheel>")
@@ -72,19 +93,17 @@ class SalesFrame(tk.Frame):
         return True
 
     def _build(self) -> None:
-        bar = tk.Frame(self, bg=theme.PAPER)
+        bar = sheet_switch_bar(self, self.app, "sales", on_export=self._export)
         bar.pack(fill="x", padx=16, pady=(12, 8))
-        FlatButton(bar, "←  BACK", self.app.show_home, bg=theme.HEADER).pack(side="left")
-        FlatButton(bar, "EXPORT", self._export, bg=theme.BRASS, hover=theme.BRASS_DARK).pack(side="right")
 
         banner, _labels = ruled_banner(
             self,
-            ["TULSI VIHAR", "SALES DATA", sheet_title(self.year, self.month)],
+            [self.app.company_name, "SALES DATA", sheet_title(self.year, self.month)],
         )
         banner.pack(fill="x", padx=16, pady=(0, 4))
         tk.Label(
             self,
-            text="GST 5% and gross sale are calculated from net sale. Every other column is typed.",
+            text="GST 5% and gross sale are calculated from net sale. Use Summary Report (1) for full A–AB breakdown.",
             bg=theme.PAPER,
             fg=theme.MUTED,
             font=theme.ui(10),
@@ -97,7 +116,7 @@ class SalesFrame(tk.Frame):
         sheet.grid_columnconfigure(1, weight=1)
         sheet.grid_rowconfigure(1, weight=1)
 
-        content_w = COL_W * len(COLUMNS)
+        content_w = COL_W * len(self.columns)
         days = days_in_month(self.year, self.month)
         body_h = days * ROW_H
 
@@ -111,9 +130,8 @@ class SalesFrame(tk.Frame):
         self.right_head.grid(row=0, column=1, sticky="ew")
         head_frame = tk.Frame(self.right_head, width=content_w, height=HEAD_H, bg=theme.PAPER_DEEP)
         head_frame.pack_propagate(False)
-        for key, text, _editable in COLUMNS:
+        for _key, text, _editable in self.columns:
             self._header_cell(head_frame, text)
-            del key
         self.right_head.create_window((0, 0), window=head_frame, anchor="nw", width=content_w, height=HEAD_H)
 
         self.left_body = tk.Canvas(sheet, width=LEFT_W, bg=theme.PAPER, highlightthickness=0)
@@ -146,7 +164,7 @@ class SalesFrame(tk.Frame):
             right = tk.Frame(right_rows, width=content_w, height=ROW_H, bg=bg)
             right.pack()
             right.pack_propagate(False)
-            for key, _text, editable in COLUMNS:
+            for key, _text, editable in self.columns:
                 if key == "gst":
                     self.gst_labels[day] = self._value_label(right, bg)
                 elif key == "gross_sale":
@@ -179,7 +197,7 @@ class SalesFrame(tk.Frame):
         self.right_total.grid(row=2, column=1, sticky="ew")
         total_frame = tk.Frame(self.right_total, width=content_w, height=TOTAL_H, bg=theme.HEADER)
         total_frame.pack_propagate(False)
-        for key, _text, _editable in COLUMNS:
+        for key, _text, _editable in self.columns:
             self.total_labels[key] = self._value_label(
                 total_frame,
                 theme.HEADER,
@@ -235,6 +253,7 @@ class SalesFrame(tk.Frame):
             fg=theme.INK,
             font=theme.ui(9, "bold"),
             justify="center",
+            wraplength=COL_W - 8,
         ).place(relx=0.5, rely=0.5, anchor="center")
 
     def _value_label(
@@ -280,18 +299,30 @@ class SalesFrame(tk.Frame):
         return "break"
 
     def _save(self, day: int, key: str, paise: int | None) -> None:
-        self.app.db.set_sales_field(self.year, self.month, day, key, paise)
+        if key in self._custom_cols:
+            col_id = self._custom_cols[key]
+            self.app.db.set_sales_custom_value(
+                self.year, self.month, day, col_id, paise, company_id=self.company_id
+            )
+        else:
+            self.app.db.set_sales_field(
+                self.year, self.month, day, key, paise, company_id=self.company_id
+            )
         self.app.set_status("Saved")
 
     def _load(self) -> None:
-        stored = self.app.db.sales_month(self.year, self.month)
+        stored = self.app.db.sales_month(self.year, self.month, company_id=self.company_id)
+        custom_vals = self.app.db.sales_custom_month(self.year, self.month, company_id=self.company_id)
         for (day, key), entry in self.entries.items():
-            fields = stored.get(day, {})
-            entry.set_paise(fields.get(key))
+            if key in self._custom_cols:
+                entry.set_paise(custom_vals.get((day, self._custom_cols[key])))
+            else:
+                fields = stored.get(day, {})
+                entry.set_paise(fields.get(key))
         self.recalculate()
 
     def recalculate(self) -> None:
-        totals = {key: 0 for key, _text, _editable in COLUMNS}
+        totals = {key: 0 for key, _text, _editable in self.columns}
         any_bad = False
         for day in range(1, days_in_month(self.year, self.month) + 1):
             net_entry = self.entries[(day, "net_sale")]
@@ -309,7 +340,7 @@ class SalesFrame(tk.Frame):
                     totals["gross_sale"] += gross
             self.gst_labels[day].configure(text=format_rupees(gst))
             self.gross_labels[day].configure(text=format_rupees(gross))
-            for key, _text, editable in COLUMNS:
+            for key, _text, editable in self.columns:
                 if not editable or key == "net_sale":
                     continue
                 entry = self.entries[(day, key)]
@@ -319,7 +350,7 @@ class SalesFrame(tk.Frame):
                     continue
                 if amount is not None:
                     totals[key] += amount
-        for key, _text, _editable in COLUMNS:
+        for key, _text, _editable in self.columns:
             self.total_labels[key].configure(text=format_rupees(totals[key]))
         if any_bad:
             self.app.set_status("Enter amounts as numbers, for example 1050 or 1050.50")
@@ -356,14 +387,18 @@ class SalesFrame(tk.Frame):
         if not self.commit_edits():
             return
         title = sheet_title(self.year, self.month)
+        company_slug = self.app.company_name.replace(" ", "-")
         path = filedialog.asksaveasfilename(
             parent=self,
             title="Export sales",
             defaultextension=".csv",
-            initialfile=f"Tulsi-Vihar-Sales-{title}.csv",
+            initialfile=f"{company_slug}-Sales-{title}.csv",
             filetypes=[("Excel CSV", "*.csv")],
         )
         if not path:
             return
-        Path(path).write_text(sales_csv(self.app.db, self.year, self.month), encoding="utf-8-sig")
+        Path(path).write_text(
+            sales_csv(self.app.db, self.year, self.month, company_id=self.company_id),
+            encoding="utf-8-sig",
+        )
         self.app.set_status(f"Exported {path}")

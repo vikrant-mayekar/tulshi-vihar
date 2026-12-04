@@ -1,11 +1,9 @@
-"""Ledger index and the printed line items from the Tulsi Vihar pages.
+"""Ledger index, companies, sales/summary columns, and printed line items.
 
 Names follow the handwritten sheets. A few spellings that were clearly the
-same word (plumber, bills) are written in the ordinary way. Number 06 is
-missing on the weekly page, and number 36 on the daily page is the note
+same word (plumber, bills, assessment) are written in the ordinary way. Number 06
+is missing on the weekly page, and number 36 on the daily page is the note
 "6.NO", not a payment line, so those numbers are skipped on purpose.
-Blank rows at the bottom of the daily book are not printed lines: use
-Add line for anything that was left blank.
 """
 
 from __future__ import annotations
@@ -32,8 +30,98 @@ LEDGERS: tuple[Ledger, ...] = (
     Ledger("mcgm", 8, "MCGM | BMC PAYMENTS", "monthly"),
     Ledger("taxes", 9, "TAXES", "monthly"),
     Ledger("advances", 10, "ADVANCES", "monthly"),
-    Ledger("donation", 11, "ADVANCES | DONATION", "monthly"),
+    Ledger("donation", 11, "DONATION", "monthly"),
 )
+
+DEFAULT_COMPANIES: tuple[str, ...] = (
+    "TULSI VIHAR",
+    "GRAND ROYAL KITCHEN",
+    "TULSI CAFE",
+    "GRAND SPICY",
+    "TULSI DINE INN",
+)
+
+# Default editable columns shown on the Sales Data sheet & Dashboard Point 3.
+# (field_key, label, counts_toward_net)
+DEFAULT_SALES_COLUMNS: tuple[tuple[str, str, bool], ...] = (
+    ("ac", "A/C", True),
+    ("non_ac", "NON A/C", True),
+    ("take_away", "TAKE AWAY", True),
+    ("home_delivery", "HOME DELIVERY", True),
+    ("pick_up", "PICK UP", True),
+    ("rest_app", "REST APP", True),
+    ("party_bill", "PARTY BILL", True),
+    ("zomato_dining", "ZOMATO DINING", False),
+    ("swiggy_dineout", "SWIGGY DINEOUT", False),
+    ("app_dining", "APP DINING", False),
+    ("zomato_delivery", "ZOMATO DELIVERY", False),
+    ("swiggy_delivery", "SWIGGY DELIVERY", False),
+    ("app_delivery", "APP DELIVERY", False),
+    ("paytm", "PAYTM", False),
+    ("cards", "CARD'S", False),
+    ("pluxee", "PLUXEE", False),
+    ("other", "OTHER", False),
+)
+
+
+@dataclass(frozen=True)
+class OnlineChannel:
+    amount_key: str
+    deduction_key: str
+    label: str
+    summary_code: str
+
+
+@dataclass(frozen=True)
+class OnlineSheet:
+    id: str
+    number: int
+    title: str
+    channels: tuple[OnlineChannel, ...]
+
+
+ONLINE_SHEETS: tuple[OnlineSheet, ...] = (
+    OnlineSheet(
+        id="digital",
+        number=2,
+        title="(2) ONLINE - DIGITAL - PAYMENT (2)",
+        channels=(
+            OnlineChannel("paytm", "paytm_deduction", "PAYTM", "P"),
+            OnlineChannel("cards", "cards_deduction", "CREDIT CARD", "Q"),
+            OnlineChannel("pluxee", "pluxee_deduction", "PLUXEE", "R"),
+            OnlineChannel("other", "other_deduction", "OTHER APP", "S"),
+        ),
+    ),
+    OnlineSheet(
+        id="dine_in",
+        number=3,
+        title="(3) ONLINE DINE IN BUSINESS (3)",
+        channels=(
+            OnlineChannel("swiggy_dineout", "swiggy_dineout_deduction", "SWIGGY DINE-OUT", "T"),
+            OnlineChannel("zomato_dining", "zomato_dining_deduction", "ZOMATO DINE-IN", "U"),
+            OnlineChannel("app_dining", "app_dining_deduction", "RESTO APP", "V"),
+            OnlineChannel("other_dining", "other_dining_deduction", "OTHER APP", "W"),
+        ),
+    ),
+    OnlineSheet(
+        id="delivery",
+        number=4,
+        title="(4) ONLINE DELIVERY BUSINESS (4)",
+        channels=(
+            OnlineChannel("swiggy_delivery", "swiggy_delivery_deduction", "SWIGGY DELIVERY", "Y"),
+            OnlineChannel("zomato_delivery", "zomato_delivery_deduction", "ZOMATO DELIVERY", "Z"),
+            OnlineChannel("app_delivery", "app_delivery_deduction", "RESTO APP", "AA"),
+            OnlineChannel("other_delivery", "other_delivery_deduction", "OTHER APP", "AB"),
+        ),
+    ),
+)
+
+
+def get_online_sheet(sheet_id: str) -> OnlineSheet:
+    for sheet in ONLINE_SHEETS:
+        if sheet.id == sheet_id:
+            return sheet
+    raise KeyError(sheet_id)
 
 
 def get_ledger(ledger_id: str) -> Ledger:
@@ -151,10 +239,78 @@ QUARTERLY_LINES = _lines(
     ]
 )
 
-# Ledgers 06–11 are on the index page and have no printed lines yet.
+HALF_YEARLY_LINES = _lines(
+    [
+        (1, "FIRE 'A' FORM RENEWAL"),
+        (2, "FIRE 'B' FORM RENEWAL"),
+        (3, "TDS PAYMENT"),
+        (4, "LICENSE RENEWAL"),
+    ]
+)
+
+YEARLY_LINES = _lines(
+    [
+        (1, "MCGM LICENSE RENEWAL"),
+        (2, "ASSESSMENT TAX"),
+        (3, "FOOD LICENSE RENEWAL"),
+        (4, "BOARD LICENSE RENEWAL"),
+        (5, "DONATION"),
+    ]
+)
+
+MCGM_LINES = _lines(
+    [
+        (1, "WATER BILL (1)"),
+        (2, "WATER BILL (2)"),
+        (3, "HEALTH LICENSE (RENEWAL)"),
+        (4, "PROFESSIONAL FEE"),
+        (5, "FOOD LICENSE RENEWAL"),
+        (6, "FIRE LICENSE RENEWAL"),
+    ]
+)
+
+TAXES_LINES = _lines(
+    [
+        (1, "INCOME TAX"),
+        (2, "ADVANCE TAX"),
+        (3, "TDS"),
+        (4, "PROFESSIONAL TAX"),
+        (5, "GST (PAYMENT)"),
+    ]
+)
+
+ADVANCES_LINES = _lines(
+    [
+        (1, "KIRAN"),
+        (2, "SANTOSH"),
+        (3, "RAM"),
+        (4, "MANOJE"),
+        (5, "KISHOR"),
+        (6, "MAHESH"),
+        (7, "ASHISH"),
+    ]
+)
+
+DONATION_LINES = _lines(
+    [
+        (1, "GANAPATI"),
+        (2, "NAVARATRI"),
+        (3, "HOLI"),
+        (4, "BILLAVA SANGHA"),
+        (5, "KANNADA SANGHA"),
+        (6, "DEEPAWALI"),
+    ]
+)
+
 SEED_LINES: dict[str, tuple[tuple[int, str, str], ...]] = {
     "daily": DAILY_LINES,
     "weekly": WEEKLY_LINES,
     "monthly": MONTHLY_LINES,
     "quarterly": QUARTERLY_LINES,
+    "half_yearly": HALF_YEARLY_LINES,
+    "yearly": YEARLY_LINES,
+    "mcgm": MCGM_LINES,
+    "taxes": TAXES_LINES,
+    "advances": ADVANCES_LINES,
+    "donation": DONATION_LINES,
 }

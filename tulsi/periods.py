@@ -124,6 +124,23 @@ def period_match(kind: str, year: int, month: int) -> tuple[str, str]:
     raise ValueError(kind)
 
 
+def year_match(kind: str, year: int) -> tuple[str, str]:
+    """SQL fragment and one bound value covering an entire year for one ledger kind."""
+    if kind == "daily":
+        return "period_key LIKE ?", f"{year}-%-D%"
+    if kind == "weekly":
+        return "period_key LIKE ?", f"{year}-%-W%"
+    if kind == "monthly":
+        return "period_key LIKE ? AND length(period_key) = 7", f"{year}-%"
+    if kind == "quarterly":
+        return "period_key LIKE ?", f"{year}-Q%"
+    if kind == "half_yearly":
+        return "period_key LIKE ?", f"{year}-H%"
+    if kind == "yearly":
+        return "period_key = ?", f"{year}-Y"
+    raise ValueError(kind)
+
+
 def period_caption(kind: str, year: int, month: int, *, day: int = 1, week: int = 1) -> str:
     """The date line under a payment page title."""
     if kind == "daily":
