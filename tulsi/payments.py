@@ -63,7 +63,11 @@ class PaymentFrame(tk.Frame):
         bar.pack(fill="x", padx=16, pady=(12, 8))
         FlatButton(bar, "←  BACK", self.app.show_home, bg=theme.HEADER).pack(side="left")
         export_text = "EXPORT MONTH" if self.ledger.kind in {"daily", "weekly"} else "EXPORT"
-        FlatButton(bar, export_text, self._export, bg=theme.BRASS, hover=theme.BRASS_DARK).pack(side="right")
+        self.export_btn = FlatButton(
+            bar, export_text, self._export, bg=theme.BRASS, hover=theme.BRASS_DARK
+        )
+        self.export_btn.pack(side="right")
+        self.export_btn.set_enabled(self.app.has_permission("can_export"))
 
         self.banner, self.banner_labels = ruled_banner(self, [self.app.company_name, self.ledger.name, ""])
         self.banner.pack(fill="x", padx=16)
@@ -108,7 +112,9 @@ class PaymentFrame(tk.Frame):
             variable=self.filled_only,
             command=self._apply_filter,
         ).pack(side="left")
-        FlatButton(tools, "ADD LINE", self._ask_add, bg=theme.HEADER, padx=12, pady=5).pack(side="right")
+        self.add_line_btn = FlatButton(tools, "ADD LINE", self._ask_add, bg=theme.HEADER, padx=12, pady=5)
+        self.add_line_btn.pack(side="right")
+        self.add_line_btn.set_enabled(self.app.has_permission("can_add_line"))
 
         table = tk.Frame(self, bg=theme.PAPER)
         table.pack(fill="both", expand=True, padx=16, pady=(0, 8))
@@ -141,12 +147,12 @@ class PaymentFrame(tk.Frame):
         self.canvas = tk.Canvas(table, bg=theme.PAPER, highlightthickness=0)
         self.canvas.grid(row=1, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(table, orient="vertical", command=self.canvas.yview)
-        scroll.grid(row=0, column=1, rowspan=3, sticky="ns")
+        scroll.grid(row=1, column=1, sticky="ns")
         self.canvas.configure(yscrollcommand=scroll.set)
         self.body = tk.Frame(self.canvas, bg=theme.PAPER)
         self.body.grid_columnconfigure(0, weight=1)
         self.window_id = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
-        self.body.bind("<Configure>", lambda _event: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.body.bind("<Configure>", lambda _event: self._sync_scroll())
         self.canvas.bind("<Configure>", self._stretch)
 
         self.empty_label = tk.Label(
@@ -189,6 +195,15 @@ class PaymentFrame(tk.Frame):
         wrap = max(180, event.width - 340)
         for label in self.name_labels.values():
             label.configure(wraplength=wrap)
+        self._sync_scroll()
+
+    def _sync_scroll(self) -> None:
+        self.canvas.coords(self.window_id, 0, 0)
+        bbox = self.canvas.bbox("all")
+        if bbox is not None:
+            self.canvas.configure(scrollregion=bbox)
+        if self.body.winfo_reqheight() <= max(1, self.canvas.winfo_height()):
+            self.canvas.yview_moveto(0)
 
     def _refresh_title(self) -> None:
         year, month = self.app.year, self.app.month
@@ -304,9 +319,11 @@ class PaymentFrame(tk.Frame):
             )
             entry.grid(row=0, column=2, padx=(0, 8), pady=4, sticky="e", ipady=3)
             entry.configure(width=14)
+            if not self.app.has_permission("can_entry"):
+                entry.configure(state="readonly")
             self.entries[category.id] = entry
             if category.is_custom:
-                FlatButton(
+                rm_btn = FlatButton(
                     row,
                     "REMOVE",
                     lambda category_id=category.id: self._remove(category_id),
@@ -316,7 +333,9 @@ class PaymentFrame(tk.Frame):
                     font=theme.ui(9, "bold"),
                     padx=8,
                     pady=4,
-                ).grid(row=0, column=3, padx=(0, 8), pady=4)
+                )
+                rm_btn.grid(row=0, column=3, padx=(0, 8), pady=4)
+                rm_btn.set_enabled(self.app.has_permission("can_delete"))
             else:
                 tk.Frame(row, width=72, bg=bg).grid(row=0, column=3)
             entry.bind("<Return>", lambda _event, row_index=index: self._move(row_index, 1))
@@ -324,7 +343,7 @@ class PaymentFrame(tk.Frame):
             entry.bind("<Up>", lambda _event, row_index=index: self._move(row_index, -1))
             self.row_frames[category.id] = row
         self._load_values()
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        self.after_idle(self._sync_scroll)
 
     def _move(self, index: int, delta: int, depth: int = 0) -> str:
         if index < 0 or index >= len(self.categories) or depth > len(self.categories):
@@ -405,6 +424,8 @@ class PaymentFrame(tk.Frame):
             self.empty_label.grid_remove()
 
     def _ask_add(self) -> None:
+        if not self.app.require_permission("can_add_line", "add payment lines"):
+            return
         if not self.commit_edits():
             return
         name = ask_text(self, "Add line", "Description")
@@ -412,6 +433,8 @@ class PaymentFrame(tk.Frame):
             self.add_category_named(name)
 
     def add_category_named(self, name: str) -> bool:
+        if not self.app.require_permission("can_add_line", "add payment lines"):
+            return False
         try:
             self.app.db.add_category(self.ledger.id, name, company_id=self.company_id)
         except ValueError as exc:
@@ -423,7 +446,7 @@ class PaymentFrame(tk.Frame):
         return True
 
     def _remove(self, category_id: int) -> None:
-        if not self.app.require_owner("remove lines"):
+        if not self.app.require_permission("can_delete", "remove lines"):
             return
         category = next(item for item in self.categories if item.id == category_id)
         if not messagebox.askyesno(
@@ -437,6 +460,8 @@ class PaymentFrame(tk.Frame):
         self.app.set_status("Line removed")
 
     def _wheel(self, event: tk.Event) -> None:
+        if self.body.winfo_height() <= self.canvas.winfo_height():
+            return
         if getattr(event, "delta", 0):
             step = int(-event.delta / 120) if abs(event.delta) >= 120 else (-1 if event.delta > 0 else 1)
         elif getattr(event, "num", None) == 4:
@@ -450,6 +475,8 @@ class PaymentFrame(tk.Frame):
         self.canvas.yview_scroll(step, "units")
 
     def _export(self) -> None:
+        if not self.app.require_permission("can_export", "export CSV files"):
+            return
         if not self.commit_edits():
             return
         title = sheet_title(self.app.year, self.app.month)

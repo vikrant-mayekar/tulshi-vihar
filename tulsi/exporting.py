@@ -9,7 +9,12 @@ from tulsi.catalog import get_online_sheet
 from tulsi.database import Database
 from tulsi.money import format_plain, gst_and_gross
 from tulsi.periods import days_in_month, format_date, period_key, weeks_in_month
-from tulsi.summary_math import DEDUCTION_LINK_MAP, SUMMARY_COLUMNS, compute_summary_report
+from tulsi.summary_math import (
+    DEDUCTION_LINK_MAP,
+    GST_REPORT_COLUMNS,
+    SUMMARY_COLUMNS,
+    compute_summary_report,
+)
 
 
 SALES_EXPORT = (
@@ -81,21 +86,29 @@ def sales_csv(db: Database, year: int, month: int, company_id: int = 1) -> str:
     return _write(table)
 
 
-def summary_csv(db: Database, year: int, month: int, company_id: int = 1) -> str:
+def _summary_columns_csv(
+    db: Database,
+    year: int,
+    month: int,
+    columns: tuple[tuple[str, str, str, bool], ...],
+    *,
+    company_id: int = 1,
+    include_bottom: bool = False,
+) -> str:
     data = compute_summary_report(db, year, month, company_id=company_id)
-    header = ["NO", "A: DATE", *[label.replace("\n", " ") for _c, _k, label, _e in SUMMARY_COLUMNS]]
+    header = ["NO", "A: DATE", *[label.replace("\n", " ") for _c, _k, label, _e in columns]]
     table = [header]
     for day in range(1, days_in_month(year, month) + 1):
         row_data = data.rows[day]
         row = [f"{day:02d}", format_date(year, month, day)]
-        for _code, key, _label, _ed in SUMMARY_COLUMNS:
+        for _code, key, _label, _ed in columns:
             row.append(format_plain(row_data.get(key)))
         table.append(row)
 
     total_row = ["", "TOTAL"]
     ded_row = ["", "DEDUCTION"]
     bal_row = ["", "BALANCE"]
-    for _code, key, _label, _ed in SUMMARY_COLUMNS:
+    for _code, key, _label, _ed in columns:
         total_row.append(format_plain(data.totals[key]))
         if key in DEDUCTION_LINK_MAP:
             ded_row.append(format_plain(data.deductions[key]))
@@ -106,8 +119,22 @@ def summary_csv(db: Database, year: int, month: int, company_id: int = 1) -> str
     table.append(total_row)
     table.append(ded_row)
     table.append(bal_row)
-    table.append(["", "BOTTOM AMOUNT", format_plain(data.bottom_amount)])
+    if include_bottom:
+        table.append(["", "BOTTOM AMOUNT", format_plain(data.bottom_amount)])
     return _write(table)
+
+
+def summary_csv(db: Database, year: int, month: int, company_id: int = 1) -> str:
+    return _summary_columns_csv(
+        db, year, month, SUMMARY_COLUMNS, company_id=company_id, include_bottom=True
+    )
+
+
+def gst_report_csv(db: Database, year: int, month: int, company_id: int = 1) -> str:
+    """Export GST Report Download (A to K) + (P to AB) with TOTAL, DEDUCTION, BALANCE."""
+    return _summary_columns_csv(
+        db, year, month, GST_REPORT_COLUMNS, company_id=company_id, include_bottom=False
+    )
 
 
 def online_sheet_csv(
@@ -218,16 +245,17 @@ def business_report_csv(
     company_id: int = 1,
 ) -> str:
     report = db.business_report(mode, year, month, company_id=company_id)
-    table = [["NO", "LEDGER", "EXPENSE AMOUNT", "INCOME / SUMMARY"]]
+    table = [["NO", "LEDGER", "(₹)", "(₹)"]]
     for row in report["rows"]:
         table.append(
             [
                 row["no"],
                 row["name"],
-                format_plain(row["expense"]),
-                format_plain(row["income"]),
+                format_plain(row["inner"]),
+                format_plain(row["outer"]),
             ]
         )
-    table.append(["", "TOTAL EXPENSES", format_plain(report["total_expenses"]), ""])
-    table.append(["", "PROFIT / LOSS", "", format_plain(report["profit_loss"])])
+    table.append(["", "Total", "", format_plain(report["sales_total"])])
+    table.append(["", "Total (-)", "", format_plain(report["total_expenses"])])
+    table.append(["", "Final Amount", "", format_plain(report["final_amount"])])
     return _write(table)

@@ -40,6 +40,36 @@ SUMMARY_COLUMNS: tuple[tuple[str, str, str, bool], ...] = (
     ("AB", "other_delivery", "AB\nOTHER APP", True),
 )
 
+# GST Report Download (A to K) + (P to AB), excluding internal L..O and X balance columns.
+GST_REPORT_COLUMNS: tuple[tuple[str, str, str, bool], ...] = tuple(
+    col for col in SUMMARY_COLUMNS if col[0] not in {"L", "M", "N", "O", "X"}
+)
+
+DIGITAL_DEDUCTION_KEYS: tuple[str, ...] = (
+    "paytm_deduction",
+    "cards_deduction",
+    "pluxee_deduction",
+    "other_deduction",
+)
+DINE_IN_DEDUCTION_KEYS: tuple[str, ...] = (
+    "swiggy_dineout_deduction",
+    "zomato_dining_deduction",
+    "app_dining_deduction",
+    "other_dining_deduction",
+)
+DELIVERY_DEDUCTION_KEYS: tuple[str, ...] = (
+    "swiggy_delivery_deduction",
+    "zomato_delivery_deduction",
+    "app_delivery_deduction",
+    "other_delivery_deduction",
+)
+DELIVERY_SALE_KEYS: tuple[str, ...] = (
+    "swiggy_delivery",
+    "zomato_delivery",
+    "app_delivery",
+    "other_delivery",
+)
+
 DEDUCTION_LINK_MAP: dict[str, str] = {
     "paytm": "paytm_deduction",
     "cards": "cards_deduction",

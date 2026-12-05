@@ -28,11 +28,18 @@ class ReportsFrame(tk.Frame):
         self.year_var = tk.StringVar(value=str(app.year))
         self.month_var = tk.StringVar(value=MONTHS[app.month - 1])
         self.tab_buttons: dict[str, FlatButton] = {}
+        self.mode_buttons: dict[str, FlatButton] = {}
         self._chart_hitboxes: list[tuple[float, float, float, float, str]] = []
         self._build()
         self._refresh()
         self.app.set_window_title(f"{self.app.company_name} — Business Reports")
         self.app.set_status("Business Reports: view Monthly or Yearly Profit & Loss table and Graphics / Trend.")
+
+    def destroy(self) -> None:
+        self.unbind_all("<MouseWheel>")
+        self.unbind_all("<Button-4>")
+        self.unbind_all("<Button-5>")
+        super().destroy()
 
     def commit_edits(self) -> bool:
         return True
@@ -67,23 +74,27 @@ class ReportsFrame(tk.Frame):
         )
         self.banner.pack(fill="x", padx=16, pady=(0, 8))
 
-        # Controls: MONTHLY / YEARLY + Year + Month
+        # Controls: MONTHLY / YEARLY buttons + Year + Month
         controls = tk.Frame(self, bg=theme.PAPER_DEEP, padx=14, pady=8)
         controls.pack(fill="x", padx=16, pady=(0, 8))
 
         tk.Label(controls, text="REPORT:", bg=theme.PAPER_DEEP, fg=theme.MUTED, font=theme.ui(10, "bold")).pack(
             side="left"
         )
-        mode_box = ttk.Combobox(
-            controls,
-            textvariable=self.mode_var,
-            values=("MONTHLY", "YEARLY"),
-            state="readonly",
-            width=12,
-            font=theme.ui(11),
-        )
-        mode_box.pack(side="left", padx=(8, 18))
-        mode_box.bind("<<ComboboxSelected>>", lambda _e: self._refresh())
+        for m_val in ("MONTHLY", "YEARLY"):
+            m_btn = FlatButton(
+                controls,
+                m_val,
+                lambda mv=m_val: self._set_mode(mv),
+                bg=theme.PAPER,
+                fg=theme.INK,
+                hover=theme.LINE,
+                font=theme.ui(10, "bold"),
+                padx=12,
+                pady=4,
+            )
+            m_btn.pack(side="left", padx=(8 if m_val == "MONTHLY" else 4, 14 if m_val == "YEARLY" else 0))
+            self.mode_buttons[m_val] = m_btn
 
         tk.Label(controls, text="YEAR:", bg=theme.PAPER_DEEP, fg=theme.MUTED, font=theme.ui(10, "bold")).pack(
             side="left"
@@ -147,10 +158,10 @@ class ReportsFrame(tk.Frame):
             row=0, column=1, padx=8, pady=8, sticky="w"
         )
         tk.Label(
-            head, text="EXPENSE AMOUNT (₹)", bg=theme.PAPER_DEEP, fg=theme.MUTED, font=theme.ui(10, "bold")
+            head, text="(₹)", bg=theme.PAPER_DEEP, fg=theme.MUTED, font=theme.ui(10, "bold")
         ).grid(row=0, column=2, padx=14, pady=8, sticky="e")
         tk.Label(
-            head, text="INCOME / SUMMARY (₹)", bg=theme.PAPER_DEEP, fg=theme.MUTED, font=theme.ui(10, "bold")
+            head, text="(₹)", bg=theme.PAPER_DEEP, fg=theme.MUTED, font=theme.ui(10, "bold")
         ).grid(row=0, column=3, padx=14, pady=8, sticky="e")
 
         self.table_canvas = tk.Canvas(self.table_frame, bg=theme.PAPER, highlightthickness=0)
@@ -167,8 +178,11 @@ class ReportsFrame(tk.Frame):
         self.table_canvas.bind(
             "<Configure>", lambda e: self.table_canvas.itemconfigure(self.table_win, width=e.width)
         )
+        self.bind_all("<MouseWheel>", self._wheel)
+        self.bind_all("<Button-4>", self._wheel)
+        self.bind_all("<Button-5>", self._wheel)
 
-        # Footer totals
+        # Footer totals: Total, Total (-), Final Amount (Image 5)
         foot = tk.Frame(self.table_frame, bg=theme.HEADER)
         foot.grid(row=2, column=0, sticky="ew")
         foot.grid_columnconfigure(1, weight=1)
@@ -178,23 +192,33 @@ class ReportsFrame(tk.Frame):
 
         tk.Label(foot, text="", bg=theme.PAPER_DEEP).grid(row=0, column=0, sticky="nsew")
         tk.Label(
-            foot, text="TOTAL EXPENSES", bg=theme.PAPER_DEEP, fg=theme.INK, font=theme.ui(11, "bold"), anchor="w"
-        ).grid(row=0, column=1, padx=12, pady=7, sticky="ew")
-        self.tot_exp_lbl = tk.Label(
-            foot, text="₹ 0.00", bg=theme.PAPER_DEEP, fg=theme.INK, font=theme.money(12, "bold"), anchor="e"
+            foot, text="Total", bg=theme.PAPER_DEEP, fg=theme.INK, font=theme.ui(11, "bold"), anchor="w"
+        ).grid(row=0, column=1, padx=12, pady=6, sticky="ew")
+        tk.Label(foot, text="", bg=theme.PAPER_DEEP).grid(row=0, column=2, sticky="nsew")
+        self.tot_inc_lbl = tk.Label(
+            foot, text="₹ 0.00", bg=theme.PAPER_DEEP, fg=theme.HEADER, font=theme.money(12, "bold"), anchor="e"
         )
-        self.tot_exp_lbl.grid(row=0, column=2, padx=14, pady=7, sticky="ew")
-        tk.Label(foot, text="", bg=theme.PAPER_DEEP).grid(row=0, column=3, sticky="nsew")
+        self.tot_inc_lbl.grid(row=0, column=3, padx=14, pady=6, sticky="ew")
 
-        tk.Label(foot, text="", bg=theme.HEADER).grid(row=1, column=0, sticky="nsew")
+        tk.Label(foot, text="", bg=theme.DANGER_BG).grid(row=1, column=0, sticky="nsew")
         tk.Label(
-            foot, text="PROFIT / LOSS", bg=theme.HEADER, fg=theme.CREAM, font=theme.ui(12, "bold"), anchor="w"
-        ).grid(row=1, column=1, padx=12, pady=9, sticky="ew")
-        tk.Label(foot, text="", bg=theme.HEADER).grid(row=1, column=2, sticky="nsew")
+            foot, text="Total (-)", bg=theme.DANGER_BG, fg=theme.DANGER, font=theme.ui(11, "bold"), anchor="w"
+        ).grid(row=1, column=1, padx=12, pady=6, sticky="ew")
+        tk.Label(foot, text="", bg=theme.DANGER_BG).grid(row=1, column=2, sticky="nsew")
+        self.tot_exp_lbl = tk.Label(
+            foot, text="₹ 0.00", bg=theme.DANGER_BG, fg=theme.DANGER, font=theme.money(12, "bold"), anchor="e"
+        )
+        self.tot_exp_lbl.grid(row=1, column=3, padx=14, pady=6, sticky="ew")
+
+        tk.Label(foot, text="", bg=theme.HEADER).grid(row=2, column=0, sticky="nsew")
+        tk.Label(
+            foot, text="Final Amount", bg=theme.HEADER, fg=theme.CREAM, font=theme.ui(12, "bold"), anchor="w"
+        ).grid(row=2, column=1, padx=12, pady=9, sticky="ew")
+        tk.Label(foot, text="", bg=theme.HEADER).grid(row=2, column=2, sticky="nsew")
         self.pl_lbl = tk.Label(
             foot, text="₹ 0.00", bg=theme.HEADER, fg=theme.CREAM, font=theme.money(13, "bold"), anchor="e"
         )
-        self.pl_lbl.grid(row=1, column=3, padx=14, pady=9, sticky="ew")
+        self.pl_lbl.grid(row=2, column=3, padx=14, pady=9, sticky="ew")
 
     def _build_chart_view(self) -> None:
         self.chart_frame = tk.Frame(self.host, bg=theme.PAPER)
@@ -214,6 +238,35 @@ class ReportsFrame(tk.Frame):
         self.tab = tab
         self._sync_tab_buttons()
         self._refresh()
+
+    def _set_mode(self, mode: str) -> None:
+        self.mode_var.set(mode)
+        self._refresh()
+
+    def _sync_mode_buttons(self) -> None:
+        current = self.mode_var.get().upper()
+        for m_val, btn in self.mode_buttons.items():
+            active = m_val == current
+            bg = theme.HEADER if active else theme.PAPER
+            fg = theme.CREAM if active else theme.INK
+            hover = theme.HEADER_DEEP if active else theme.LINE
+            btn._bg = bg
+            btn._hover = hover
+            btn.configure(bg=bg)
+            btn.label.configure(bg=bg, fg=fg)
+
+    def _wheel(self, event: tk.Event) -> None:
+        if self.tab != "table" or self.table_body.winfo_height() <= self.table_canvas.winfo_height():
+            return
+        if getattr(event, "delta", 0):
+            step = int(-event.delta / 120) if abs(event.delta) >= 120 else (-1 if event.delta > 0 else 1)
+        elif getattr(event, "num", None) == 4:
+            step = -1
+        elif getattr(event, "num", None) == 5:
+            step = 1
+        else:
+            return
+        self.table_canvas.yview_scroll(step, "units")
 
     def _sync_tab_buttons(self) -> None:
         for key, btn in self.tab_buttons.items():
@@ -240,6 +293,7 @@ class ReportsFrame(tk.Frame):
         return mode, year, month
 
     def _refresh(self) -> None:
+        self._sync_mode_buttons()
         mode, year, month = self._selected_period()
         if mode == "monthly":
             self.month_label.pack(side="left")
@@ -256,12 +310,12 @@ class ReportsFrame(tk.Frame):
         self.banner_labels[2].configure(text=period_title)
 
         report = self.app.db.business_report(mode, year, month, company_id=self.app.company_id)
-        pl = report["profit_loss"]
-        pl_tag = "PROFIT" if pl >= 0 else "LOSS"
+        pl = report["final_amount"]
+        pl_tag = "FINAL AMOUNT"
         self.summary_pill.configure(
             text=(
-                f"SALE: {format_rupees(report['sales_total'], symbol=True)}   |   "
-                f"EXPENSE: {format_rupees(report['total_expenses'], symbol=True)}   |   "
+                f"TOTAL: {format_rupees(report['sales_total'], symbol=True)}   |   "
+                f"TOTAL (-): {format_rupees(report['total_expenses'], symbol=True)}   |   "
                 f"{pl_tag}: {format_rupees(pl, symbol=True)}"
             ),
             fg=PROFIT_COLOR if pl >= 0 else LOSS_COLOR,
@@ -277,7 +331,23 @@ class ReportsFrame(tk.Frame):
             child.destroy()
 
         for idx, item in enumerate(report["rows"]):
-            bg = theme.PAPER if idx % 2 == 0 else theme.WHITE
+            kind = item["kind"]
+            if kind == "section":
+                bg = theme.DANGER_BG
+                no_fg = theme.DANGER
+                name_fg = theme.DANGER
+                name_font = theme.ui(11, "bold")
+            elif kind == "subtotal":
+                bg = theme.PAPER_DEEP
+                no_fg = theme.INK
+                name_fg = theme.INK
+                name_font = theme.ui(11, "bold")
+            else:
+                bg = theme.PAPER if idx % 2 == 0 else theme.WHITE
+                no_fg = theme.INK
+                name_fg = theme.INK
+                name_font = theme.ui(12, "bold")
+
             row = tk.Frame(self.table_body, bg=bg)
             row.grid(row=idx, column=0, sticky="ew")
             row.grid_columnconfigure(1, weight=1)
@@ -285,23 +355,28 @@ class ReportsFrame(tk.Frame):
             row.grid_columnconfigure(2, minsize=200)
             row.grid_columnconfigure(3, minsize=200)
 
-            tk.Label(row, text=item["no"], bg=bg, fg=theme.INK, font=theme.money(11)).grid(
-                row=0, column=0, padx=12, pady=6, sticky="w"
-            )
-            tk.Label(row, text=item["name"], bg=bg, fg=theme.INK, font=theme.ui(12, "bold"), anchor="w").grid(
+            tk.Label(
+                row,
+                text=item["no"],
+                bg=bg,
+                fg=no_fg,
+                font=theme.ui(11, "bold") if kind == "section" else theme.money(11),
+            ).grid(row=0, column=0, padx=12, pady=6, sticky="w")
+            tk.Label(row, text=item["name"], bg=bg, fg=name_fg, font=name_font, anchor="w").grid(
                 row=0, column=1, padx=8, pady=6, sticky="ew"
             )
-            exp_text = format_rupees(item["expense"]) if item["expense"] is not None else ""
-            inc_text = format_rupees(item["income"]) if item["income"] is not None else ""
-            tk.Label(row, text=exp_text, bg=bg, fg=theme.INK, font=theme.money(12), anchor="e").grid(
+            inner_text = format_rupees(item["inner"]) if item["inner"] is not None else ""
+            outer_text = format_rupees(item["outer"]) if item["outer"] is not None else ""
+            tk.Label(row, text=inner_text, bg=bg, fg=theme.INK, font=theme.money(12), anchor="e").grid(
                 row=0, column=2, padx=14, pady=6, sticky="e"
             )
-            tk.Label(row, text=inc_text, bg=bg, fg=theme.HEADER, font=theme.money(12, "bold"), anchor="e").grid(
+            tk.Label(row, text=outer_text, bg=bg, fg=theme.HEADER, font=theme.money(12, "bold"), anchor="e").grid(
                 row=0, column=3, padx=14, pady=6, sticky="e"
             )
 
+        self.tot_inc_lbl.configure(text=format_rupees(report["sales_total"], symbol=True))
         self.tot_exp_lbl.configure(text=format_rupees(report["total_expenses"], symbol=True))
-        pl = report["profit_loss"]
+        pl = report["final_amount"]
         self.pl_lbl.configure(
             text=format_rupees(pl, symbol=True),
             fg="#B7F0C8" if pl >= 0 else "#FFD3D3",
@@ -440,6 +515,8 @@ class ReportsFrame(tk.Frame):
                 return
 
     def _export(self) -> None:
+        if not self.app.require_permission("can_export", "export CSV files"):
+            return
         mode, year, month = self._selected_period()
         company_slug = self.app.company_name.replace(" ", "-")
         tag = sheet_title(year, month) if mode == "monthly" else str(year)

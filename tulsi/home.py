@@ -17,9 +17,16 @@ class HomeFrame(tk.Frame):
         super().__init__(master, bg=theme.PAPER)
         self.app = app
         self._companies_by_name: dict[str, int] = {}
+        self._sales_expanded = True
         self._build()
         self._apply(announce=False)
         self.app.set_status("Choose a company, year, and month, then open a book or report.")
+
+    def destroy(self) -> None:
+        self.unbind_all("<MouseWheel>")
+        self.unbind_all("<Button-4>")
+        self.unbind_all("<Button-5>")
+        super().destroy()
 
     def commit_edits(self) -> bool:
         return True
@@ -51,10 +58,12 @@ class HomeFrame(tk.Frame):
 
         nav_actions = tk.Frame(top_strip, bg=theme.HEADER)
         nav_actions.pack(side="right", pady=6)
+        user = self.app.current_user
+        user_tag = f"{user.role.upper()}: {user.username}" if user else "GUEST"
         self.role_btn = FlatButton(
             nav_actions,
-            f"ROLE: {self.app.role.upper()}",
-            self._toggle_role,
+            f"{user_tag}  |  LOGOUT",
+            self.app.logout,
             bg=theme.BRASS if self.app.is_owner else theme.HEADER_DEEP,
             hover=theme.BRASS_DARK,
             font=theme.ui(10, "bold"),
@@ -62,7 +71,8 @@ class HomeFrame(tk.Frame):
             pady=6,
         )
         self.role_btn.pack(side="left", padx=(0, 8))
-        FlatButton(
+
+        self.dash_btn = FlatButton(
             nav_actions,
             "DASHBOARD",
             lambda: self.app.open_dashboard("companies"),
@@ -70,8 +80,11 @@ class HomeFrame(tk.Frame):
             font=theme.ui(10, "bold"),
             padx=12,
             pady=6,
-        ).pack(side="left", padx=(0, 8))
-        FlatButton(
+        )
+        self.dash_btn.pack(side="left", padx=(0, 8))
+        self.dash_btn.set_enabled(self.app.has_permission("can_dashboard"))
+
+        self.rep_btn = FlatButton(
             nav_actions,
             "BUSINESS REPORTS",
             lambda: self.app.open_reports("table"),
@@ -79,8 +92,11 @@ class HomeFrame(tk.Frame):
             font=theme.ui(10, "bold"),
             padx=12,
             pady=6,
-        ).pack(side="left", padx=(0, 8))
-        FlatButton(
+        )
+        self.rep_btn.pack(side="left", padx=(0, 8))
+        self.rep_btn.set_enabled(self.app.has_permission("can_reports"))
+
+        self.chart_btn = FlatButton(
             nav_actions,
             "GRAPHICS / TREND",
             lambda: self.app.open_reports("chart"),
@@ -88,7 +104,10 @@ class HomeFrame(tk.Frame):
             font=theme.ui(10, "bold"),
             padx=12,
             pady=6,
-        ).pack(side="left", padx=(0, 8))
+        )
+        self.chart_btn.pack(side="left", padx=(0, 8))
+        self.chart_btn.set_enabled(self.app.has_permission("can_reports"))
+
         self.clear_btn = FlatButton(
             nav_actions,
             "DATA CLEAR",
@@ -100,7 +119,7 @@ class HomeFrame(tk.Frame):
             pady=6,
         )
         self.clear_btn.pack(side="left")
-        self.clear_btn.set_enabled(self.app.is_owner)
+        self.clear_btn.set_enabled(self.app.has_permission("can_data_clear"))
 
         body = tk.Frame(self, bg=theme.PAPER)
         body.pack(fill="both", expand=True)
@@ -263,6 +282,15 @@ class HomeFrame(tk.Frame):
             font=theme.ui(10, "bold"),
             padx=12,
             pady=5,
+        ).pack(side="left", padx=(0, 8))
+        FlatButton(
+            doc1_bar,
+            "GST REPORT",
+            self.app.open_gst_report,
+            bg=theme.HEADER,
+            font=theme.ui(10, "bold"),
+            padx=12,
+            pady=5,
         ).pack(side="left")
 
         footer = tk.Frame(self, bg=theme.PAPER_DEEP)
@@ -279,18 +307,28 @@ class HomeFrame(tk.Frame):
             wraplength=760,
             justify="left",
         ).pack(side="left", padx=16, pady=7)
-        FlatButton(footer, "BACKUP", self.app.backup, bg=theme.HEADER, padx=14, pady=5).pack(
-            side="right", padx=16, pady=7
+        self.backup_btn = FlatButton(
+            footer, "BACKUP", self.app.backup, bg=theme.HEADER, padx=14, pady=5
         )
+        self.backup_btn.pack(side="right", padx=16, pady=7)
+        self.backup_btn.set_enabled(self.app.has_permission("can_backup"))
 
-    def _toggle_role(self) -> None:
-        self.app.toggle_role()
-        self.role_btn.label.configure(text=f"ROLE: {self.app.role.upper()}")
-        bg = theme.BRASS if self.app.is_owner else theme.HEADER_DEEP
-        self.role_btn._bg = bg
-        self.role_btn.configure(bg=bg)
-        self.role_btn.label.configure(bg=bg)
-        self.clear_btn.set_enabled(self.app.is_owner)
+        self.bind_all("<MouseWheel>", self._wheel)
+        self.bind_all("<Button-4>", self._wheel)
+        self.bind_all("<Button-5>", self._wheel)
+
+    def _wheel(self, event: tk.Event) -> None:
+        if self.rows_host.winfo_height() <= self.ledger_canvas.winfo_height():
+            return
+        if getattr(event, "delta", 0):
+            step = int(-event.delta / 120) if abs(event.delta) >= 120 else (-1 if event.delta > 0 else 1)
+        elif getattr(event, "num", None) == 4:
+            step = -1
+        elif getattr(event, "num", None) == 5:
+            step = 1
+        else:
+            return
+        self.ledger_canvas.yview_scroll(step, "units")
 
     def _column_label(self, parent: tk.Misc, text: str, width: int) -> tk.Label:
         return tk.Label(
@@ -330,6 +368,34 @@ class HomeFrame(tk.Frame):
             return "—"
         return format_rupees(paise, symbol=True)
 
+    def _toggle_sales(self) -> None:
+        self._sales_expanded = not self._sales_expanded
+        self._paint_rows()
+
+    def _bind_row_events(self, host: tk.Frame, widgets: tuple[tk.Widget, ...], base_bg: str, command) -> None:
+        def on_click(_event: tk.Event | None = None) -> None:
+            command()
+
+        def on_enter(_event: tk.Event, items=widgets) -> None:
+            for item in items:
+                item.configure(bg=theme.TODAY)
+
+        def on_leave(_event: tk.Event, items=widgets, color=base_bg, parent=host) -> None:
+            x, y = parent.winfo_pointerxy()
+            target = parent.winfo_containing(x, y)
+            while target is not None:
+                if target is parent:
+                    return
+                target = target.master
+            for item in items:
+                item.configure(bg=color)
+
+        for widget in widgets:
+            widget.bind("<Button-1>", on_click)
+            widget.bind("<Enter>", on_enter)
+            widget.bind("<Leave>", on_leave)
+            widget.configure(cursor="hand2")
+
     def _paint_rows(self) -> None:
         for child in self.rows_host.winfo_children():
             child.destroy()
@@ -363,9 +429,10 @@ class HomeFrame(tk.Frame):
                 width=16,
                 anchor="e",
             )
+            arrow_txt = ("▼" if self._sales_expanded else "▶") if ledger.kind == "sales" else "▶"
             arrow = tk.Label(
                 row,
-                text="▶",
+                text=arrow_txt,
                 bg=bg,
                 fg=theme.HEADER,
                 font=theme.ui(11, "bold"),
@@ -377,25 +444,51 @@ class HomeFrame(tk.Frame):
             total.pack(side="right", padx=(0, 8))
             widgets = (row, number, name, total, arrow)
 
-            def open_ledger(_event: tk.Event | None = None, ledger_id: str = ledger.id) -> None:
-                self.app.open_ledger(ledger_id)
-
-            def on_enter(_event: tk.Event, items=widgets) -> None:
-                for item in items:
-                    item.configure(bg=theme.TODAY)
-
-            def on_leave(_event: tk.Event, items=widgets, color=bg, host=row) -> None:
-                x, y = host.winfo_pointerxy()
-                target = host.winfo_containing(x, y)
-                while target is not None:
-                    if target is host:
-                        return
-                    target = target.master
-                for item in items:
-                    item.configure(bg=color)
-
-            for widget in widgets:
-                widget.bind("<Button-1>", open_ledger)
-                widget.bind("<Enter>", on_enter)
-                widget.bind("<Leave>", on_leave)
-                widget.configure(cursor="hand2")
+            if ledger.kind == "sales":
+                self._bind_row_events(row, widgets, bg, self._toggle_sales)
+                if self._sales_expanded:
+                    sub_items = (
+                        ("(1)", "SUMMARY REPORT", self.app.open_summary),
+                        ("(2)", "ONLINE - DIGITAL - PAYMENT", lambda: self.app.open_online("digital")),
+                        ("(3)", "ONLINE DINE IN BUSINESS", lambda: self.app.open_online("dine_in")),
+                        ("(4)", "ONLINE DELIVERY BUSINESS", lambda: self.app.open_online("delivery")),
+                        ("GST", "GST REPORT DOWNLOAD (A–K + P–AB)", self.app.open_gst_report),
+                        ("•", "SALES DATA (DAILY ENTRY)", lambda: self.app.open_ledger("sales")),
+                    )
+                    for sub_code, sub_label, sub_cmd in sub_items:
+                        sub_bg = theme.PAPER_DEEP
+                        sub_row = tk.Frame(self.rows_host, bg=sub_bg, cursor="hand2")
+                        sub_row.pack(fill="x")
+                        prefix = tk.Label(
+                            sub_row,
+                            text=f"↳ {sub_code}",
+                            bg=sub_bg,
+                            fg=theme.HEADER,
+                            font=theme.money(10, "bold"),
+                            width=8,
+                            anchor="e",
+                        )
+                        lbl = tk.Label(
+                            sub_row,
+                            text=sub_label,
+                            bg=sub_bg,
+                            fg=theme.INK,
+                            font=theme.ui(10, "bold"),
+                            anchor="w",
+                        )
+                        sub_arrow = tk.Label(
+                            sub_row,
+                            text="▶",
+                            bg=sub_bg,
+                            fg=theme.BRASS_DARK,
+                            font=theme.ui(9, "bold"),
+                            width=4,
+                        )
+                        prefix.pack(side="left", padx=(42, 4), pady=4)
+                        lbl.pack(side="left", fill="x", padx=4, pady=4)
+                        sub_arrow.pack(side="right", padx=(0, 10))
+                        self._bind_row_events(sub_row, (sub_row, prefix, lbl, sub_arrow), sub_bg, sub_cmd)
+            else:
+                self._bind_row_events(
+                    row, widgets, bg, lambda lid=ledger.id: self.app.open_ledger(lid)
+                )

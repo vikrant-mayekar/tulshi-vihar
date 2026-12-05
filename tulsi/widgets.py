@@ -132,15 +132,20 @@ class MoneyEntry(tk.Entry):
 
     def set_paise(self, paise: int | None) -> None:
         self._loading = True
+        prev_state = str(self.cget("state"))
+        if prev_state != "normal":
+            self.configure(state="normal")
         self.delete(0, "end")
         if paise is not None:
             self.insert(0, format_rupees(paise))
+        if prev_state != "normal":
+            self.configure(state=prev_state)
         self._last_good = paise
         self._loading = False
         self._paint_sign()
 
     def commit(self) -> bool:
-        if self._loading or self._committing:
+        if self._loading or self._committing or str(self.cget("state")) == "readonly":
             return True
         self._committing = True
         try:
@@ -303,6 +308,7 @@ def sheet_switch_bar(
         ("digital", "(2) DIGITAL PAY", lambda: app.open_online("digital")),
         ("dine_in", "(3) DINE-IN", lambda: app.open_online("dine_in")),
         ("delivery", "(4) DELIVERY", lambda: app.open_online("delivery")),
+        ("gst_report", "GST REPORT", app.open_gst_report),
     )
     for key, label, cmd in items:
         is_active = key == active

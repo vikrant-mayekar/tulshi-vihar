@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from tulsi import theme
+from tulsi.database import PERMISSION_KEYS
 from tulsi.widgets import FlatButton, ask_text, ruled_banner
 
 
@@ -160,6 +161,197 @@ def _ask_sales_col_dialog(master: tk.Misc) -> tuple[str, bool] | None:
     return result["value"]
 
 
+def _ask_user_dialog(master: tk.Misc) -> tuple[str, str, str, str] | None:
+    dialog = tk.Toplevel(master)
+    dialog.title("Add User Account")
+    dialog.configure(bg=theme.PAPER)
+    dialog.transient(master.winfo_toplevel())
+    dialog.resizable(False, False)
+    dialog.grab_set()
+
+    user_var = tk.StringVar()
+    name_var = tk.StringVar()
+    role_var = tk.StringVar(value="staff")
+    pass_var = tk.StringVar()
+
+    for label, var, show in (
+        ("Username", user_var, ""),
+        ("Full Name", name_var, ""),
+        ("Password (min 4 chars)", pass_var, "•"),
+    ):
+        tk.Label(dialog, text=label, bg=theme.PAPER, fg=theme.INK, font=theme.ui(11)).pack(
+            anchor="w", padx=18, pady=(10, 3)
+        )
+        e = tk.Entry(
+            dialog,
+            textvariable=var,
+            show=show,
+            font=theme.ui(12),
+            bg=theme.WHITE,
+            fg=theme.INK,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=theme.LINE,
+            highlightcolor=theme.BRASS,
+            width=36,
+        )
+        e.pack(padx=18, pady=(0, 4), ipady=4)
+
+    tk.Label(dialog, text="Role", bg=theme.PAPER, fg=theme.INK, font=theme.ui(11)).pack(
+        anchor="w", padx=18, pady=(8, 3)
+    )
+    ttk.Combobox(
+        dialog,
+        textvariable=role_var,
+        values=("staff", "owner"),
+        state="readonly",
+        width=33,
+        font=theme.ui(11),
+    ).pack(padx=18, pady=(0, 14))
+
+    result: dict[str, tuple[str, str, str, str] | None] = {"value": None}
+
+    def accept(_event: tk.Event | None = None) -> None:
+        if not user_var.get().strip() or not pass_var.get():
+            return
+        result["value"] = (
+            user_var.get().strip(),
+            name_var.get().strip() or user_var.get().strip(),
+            role_var.get(),
+            pass_var.get(),
+        )
+        dialog.destroy()
+
+    btns = tk.Frame(dialog, bg=theme.PAPER)
+    btns.pack(fill="x", padx=18, pady=(0, 16))
+    FlatButton(btns, "CANCEL", dialog.destroy, bg=theme.PAPER_DEEP, fg=theme.INK, hover=theme.LINE).pack(
+        side="right"
+    )
+    FlatButton(btns, "CREATE USER", accept, bg=theme.HEADER, fg=theme.CREAM).pack(side="right", padx=(0, 8))
+    dialog.bind("<Escape>", lambda _e: dialog.destroy())
+    dialog.update_idletasks()
+    parent = master.winfo_toplevel()
+    x = parent.winfo_rootx() + max(0, (parent.winfo_width() - dialog.winfo_reqwidth()) // 2)
+    y = parent.winfo_rooty() + 100
+    dialog.geometry(f"+{x}+{y}")
+    dialog.wait_window()
+    return result["value"]
+
+
+def _ask_user_permissions_dialog(master: tk.Misc, user) -> tuple[str, str, str, dict[str, bool]] | None:
+    dialog = tk.Toplevel(master)
+    dialog.title(f"Edit User & Permissions — {user.username}")
+    dialog.configure(bg=theme.PAPER)
+    dialog.transient(master.winfo_toplevel())
+    dialog.resizable(False, False)
+    dialog.grab_set()
+
+    tk.Label(
+        dialog,
+        text=f"USER: {user.username}  ({user.role.upper()})",
+        bg=theme.PAPER,
+        fg=theme.INK,
+        font=theme.ui(13, "bold"),
+    ).pack(anchor="w", padx=18, pady=(14, 8))
+
+    name_var = tk.StringVar(value=user.full_name)
+    role_var = tk.StringVar(value=user.role)
+    pass_var = tk.StringVar()
+
+    tk.Label(dialog, text="Full Name", bg=theme.PAPER, fg=theme.INK, font=theme.ui(10, "bold")).pack(
+        anchor="w", padx=18, pady=(4, 2)
+    )
+    tk.Entry(
+        dialog,
+        textvariable=name_var,
+        font=theme.ui(11),
+        bg=theme.WHITE,
+        fg=theme.INK,
+        relief="flat",
+        highlightthickness=1,
+        highlightbackground=theme.LINE,
+        width=36,
+    ).pack(padx=18, pady=(0, 8), ipady=4)
+
+    tk.Label(dialog, text="Role", bg=theme.PAPER, fg=theme.INK, font=theme.ui(10, "bold")).pack(
+        anchor="w", padx=18, pady=(2, 2)
+    )
+    role_combo = ttk.Combobox(
+        dialog, textvariable=role_var, values=("staff", "owner"), state="readonly", width=33, font=theme.ui(11)
+    )
+    role_combo.pack(padx=18, pady=(0, 8))
+
+    tk.Label(
+        dialog,
+        text="New Password (leave blank to keep current)",
+        bg=theme.PAPER,
+        fg=theme.INK,
+        font=theme.ui(10, "bold"),
+    ).pack(anchor="w", padx=18, pady=(2, 2))
+    tk.Entry(
+        dialog,
+        textvariable=pass_var,
+        show="•",
+        font=theme.ui(11),
+        bg=theme.WHITE,
+        fg=theme.INK,
+        relief="flat",
+        highlightthickness=1,
+        highlightbackground=theme.LINE,
+        width=36,
+    ).pack(padx=18, pady=(0, 10), ipady=4)
+
+    tk.Label(
+        dialog,
+        text="PERMISSIONS (Staff role; Owner always has full access)",
+        bg=theme.PAPER,
+        fg=theme.MUTED,
+        font=theme.ui(9, "bold"),
+    ).pack(anchor="w", padx=18, pady=(4, 4))
+
+    perm_vars: dict[str, tk.BooleanVar] = {}
+    perm_checks: list[ttk.Checkbutton] = []
+    for key, label in PERMISSION_KEYS:
+        var = tk.BooleanVar(value=getattr(user, key))
+        chk = ttk.Checkbutton(dialog, text=label, variable=var)
+        chk.pack(anchor="w", padx=22, pady=2)
+        perm_vars[key] = var
+        perm_checks.append(chk)
+
+    def sync_role_state(*_args) -> None:
+        is_owner = role_var.get() == "owner"
+        for chk in perm_checks:
+            chk.configure(state="disabled" if is_owner else "normal")
+        if is_owner:
+            for var in perm_vars.values():
+                var.set(True)
+
+    role_combo.bind("<<ComboboxSelected>>", sync_role_state)
+    sync_role_state()
+
+    result: dict[str, tuple[str, str, str, dict[str, bool]] | None] = {"value": None}
+
+    def accept(_event: tk.Event | None = None) -> None:
+        perms = {k: bool(v.get()) for k, v in perm_vars.items()}
+        result["value"] = (name_var.get().strip(), role_var.get(), pass_var.get(), perms)
+        dialog.destroy()
+
+    btns = tk.Frame(dialog, bg=theme.PAPER)
+    btns.pack(fill="x", padx=18, pady=(12, 16))
+    FlatButton(btns, "CANCEL", dialog.destroy, bg=theme.PAPER_DEEP, fg=theme.INK, hover=theme.LINE).pack(
+        side="right"
+    )
+    FlatButton(btns, "SAVE", accept, bg=theme.HEADER, fg=theme.CREAM).pack(side="right", padx=(0, 8))
+    dialog.bind("<Escape>", lambda _e: dialog.destroy())
+    dialog.update_idletasks()
+    parent = master.winfo_toplevel()
+    x = parent.winfo_rootx() + max(0, (parent.winfo_width() - dialog.winfo_reqwidth()) // 2)
+    y = parent.winfo_rooty() + 60
+    dialog.geometry(f"+{x}+{y}")
+    dialog.wait_window()
+    return result["value"]
+
+
 class DashboardFrame(tk.Frame):
     """Master setup dashboard (Points 1-11 from the design sheets)."""
 
@@ -196,7 +388,7 @@ class DashboardFrame(tk.Frame):
         self.role_btn = FlatButton(
             role_frame,
             "",
-            self._toggle_role,
+            self.app.logout,
             bg=theme.BRASS,
             hover=theme.BRASS_DARK,
             padx=12,
@@ -219,15 +411,17 @@ class DashboardFrame(tk.Frame):
         )
         self.banner.pack(fill="x", padx=16, pady=(0, 10))
 
-        # Section selector matching Points 1, 2, 3, and 4-11
+        # Section selector matching Points 1, 2, 3, 4-11, plus Users & Permissions
         sec_bar = tk.Frame(self, bg=theme.PAPER)
         sec_bar.pack(fill="x", padx=16, pady=(0, 8))
-        sections = (
+        sections = [
             ("companies", "1. COMPANY NAME"),
             ("ledgers", "2. TYPES OF LEDGER"),
             ("sales_cols", "3. SALES DATA"),
             ("lines", "4–11. PAYMENT LINES"),
-        )
+        ]
+        if self.app.is_owner:
+            sections.append(("users", "USERS & PERMISSIONS"))
         for key, label in sections:
             btn = FlatButton(
                 sec_bar,
@@ -328,20 +522,18 @@ class DashboardFrame(tk.Frame):
         self._sync_role_ui()
         self._sync_section_buttons()
 
-    def _toggle_role(self) -> None:
-        self.app.toggle_role()
-        self._sync_role_ui()
-        self._refresh_list()
-
     def _sync_role_ui(self) -> None:
-        is_owner = self.app.is_owner
-        self.role_btn.label.configure(text=f"ROLE: {self.app.role.upper()}")
-        self.delete_btn.set_enabled(is_owner)
-        self.clear_btn.set_enabled(is_owner)
-        if is_owner:
-            self.role_hint.configure(text="Owner mode: Delete & Data Clear enabled.", fg=theme.HEADER)
+        user = self.app.current_user
+        uname = user.username if user else self.app.role
+        self.role_btn.label.configure(text=f"{self.app.role.upper()}: {uname} (LOGOUT)")
+        can_del = self.app.has_permission("can_delete")
+        can_clear = self.app.has_permission("can_data_clear")
+        self.delete_btn.set_enabled(can_del)
+        self.clear_btn.set_enabled(can_clear)
+        if self.app.is_owner:
+            self.role_hint.configure(text="Owner: Full access & User Permissions enabled.", fg=theme.HEADER)
         else:
-            self.role_hint.configure(text="Operator mode: Delete & Data Clear locked.", fg=theme.DANGER)
+            self.role_hint.configure(text="Staff account: actions follow Owner permissions.", fg=theme.MUTED)
 
     def _sync_section_buttons(self) -> None:
         for key, btn in self.section_buttons.items():
@@ -405,6 +597,18 @@ class DashboardFrame(tk.Frame):
                 self.row_items.append(
                     {"key": col.id, "code": f"{idx:02d}", "name": col.label, "extra": extra}
                 )
+        elif self.section == "users":
+            self.col_title.configure(text="USER ACCOUNT")
+            self.col_extra.configure(text="ROLE / PERMISSIONS")
+            for idx, user in enumerate(self.app.db.users(), start=1):
+                if user.role == "owner":
+                    extra = "OWNER — ALL PERMISSIONS"
+                else:
+                    granted = sum(1 for k, _l in PERMISSION_KEYS if getattr(user, k))
+                    extra = f"STAFF — {granted}/{len(PERMISSION_KEYS)} PERMISSIONS"
+                self.row_items.append(
+                    {"key": user.id, "code": f"{idx:02d}", "name": f"{user.username} ({user.full_name})", "extra": extra}
+                )
         else:
             self._populate_ledger_combo()
             ledger = self._ledger_map.get(self.ledger_var.get())
@@ -417,7 +621,8 @@ class DashboardFrame(tk.Frame):
                         {"key": cat.id, "code": cat.code, "name": cat.name, "extra": extra}
                     )
 
-        is_owner = self.app.is_owner
+        can_delete = self.app.has_permission("can_delete")
+        can_modify = self.app.has_permission("can_modify")
         for idx, item in enumerate(self.row_items):
             selected = item["key"] == self.selected_key
             bg = theme.TODAY if selected else (theme.PAPER if idx % 2 == 0 else theme.WHITE)
@@ -437,7 +642,7 @@ class DashboardFrame(tk.Frame):
 
             actions = tk.Frame(row, bg=bg)
             actions.grid(row=0, column=3, padx=10, pady=4, sticky="e")
-            FlatButton(
+            mod_btn = FlatButton(
                 actions,
                 "MODIFY",
                 lambda k=item["key"]: self._modify_key(k),
@@ -447,7 +652,9 @@ class DashboardFrame(tk.Frame):
                 font=theme.ui(9, "bold"),
                 padx=10,
                 pady=3,
-            ).pack(side="left", padx=(0, 6))
+            )
+            mod_btn.pack(side="left", padx=(0, 6))
+            mod_btn.set_enabled(can_modify or self.section == "users")
             del_btn = FlatButton(
                 actions,
                 "DELETE",
@@ -460,7 +667,7 @@ class DashboardFrame(tk.Frame):
                 pady=3,
             )
             del_btn.pack(side="left")
-            del_btn.set_enabled(is_owner)
+            del_btn.set_enabled(can_delete)
 
             for w in (row, code_lbl, name_lbl, extra_lbl):
                 w.bind("<Button-1>", lambda _e, k=item["key"]: self._select(k))
@@ -475,6 +682,8 @@ class DashboardFrame(tk.Frame):
         self._refresh_list()
 
     def _action_add(self) -> None:
+        if not self.app.require_permission("can_add_line", "add items"):
+            return
         cid = self.app.company_id
         try:
             if self.section == "companies":
@@ -495,6 +704,14 @@ class DashboardFrame(tk.Frame):
                     col = self.app.db.add_sales_column(res[0], counts_toward_net=res[1], company_id=cid)
                     self.selected_key = col.id
                     self.app.set_status(f"Added sales column {col.label}")
+            elif self.section == "users":
+                if not self.app.require_owner("manage users"):
+                    return
+                res = _ask_user_dialog(self)
+                if res:
+                    user = self.app.db.add_user(res[0], res[1], res[2], res[3])
+                    self.selected_key = user.id
+                    self.app.set_status(f"Added user {user.username} ({user.role.upper()})")
             else:
                 ledger = self._ledger_map.get(self.ledger_var.get())
                 if ledger is None:
@@ -516,6 +733,8 @@ class DashboardFrame(tk.Frame):
         self._modify_key(self.selected_key)
 
     def _modify_key(self, key: object) -> None:
+        if self.section != "users" and not self.app.require_permission("can_modify", "modify items"):
+            return
         self.selected_key = key
         cid = self.app.company_id
         try:
@@ -553,6 +772,21 @@ class DashboardFrame(tk.Frame):
                 if name:
                     self.app.db.rename_sales_column(col.id, name)
                     self.app.set_status("Updated sales column")
+            elif self.section == "users":
+                if not self.app.require_owner("edit user permissions"):
+                    return
+                user = self.app.db.get_user(int(key))
+                res = _ask_user_permissions_dialog(self, user)
+                if res:
+                    full_name, new_role, new_pass, perms = res
+                    updated = self.app.db.update_user_permissions(
+                        user.id, perms, full_name=full_name, role=new_role
+                    )
+                    if new_pass:
+                        self.app.db.set_user_password(user.id, new_pass)
+                    if self.app.current_user and self.app.current_user.id == updated.id:
+                        self.app.current_user = updated
+                    self.app.set_status(f"Updated permissions for {updated.username}")
             else:
                 ledger = self._ledger_map.get(self.ledger_var.get())
                 if ledger is None:
@@ -577,7 +811,7 @@ class DashboardFrame(tk.Frame):
         self._delete_key(self.selected_key)
 
     def _delete_key(self, key: object) -> None:
-        if not self.app.require_owner("delete items in Dashboard"):
+        if not self.app.require_permission("can_delete", "delete items in Dashboard"):
             return
         cid = self.app.company_id
         try:
@@ -617,6 +851,22 @@ class DashboardFrame(tk.Frame):
                 self.app.db.delete_sales_column(col.id)
                 self.selected_key = None
                 self.app.set_status(f"Deleted sales column {col.label}")
+            elif self.section == "users":
+                if not self.app.require_owner("delete user accounts"):
+                    return
+                user = self.app.db.get_user(int(key))
+                if self.app.current_user and user.id == self.app.current_user.id:
+                    messagebox.showerror("Dashboard", "Cannot delete the currently logged-in user.", parent=self)
+                    return
+                if not messagebox.askyesno(
+                    "Delete User",
+                    f"Delete user {user.username}?",
+                    parent=self,
+                ):
+                    return
+                self.app.db.delete_user(user.id)
+                self.selected_key = None
+                self.app.set_status(f"Deleted user {user.username}")
             else:
                 ledger = self._ledger_map.get(self.ledger_var.get())
                 if ledger is None:
@@ -647,6 +897,8 @@ class DashboardFrame(tk.Frame):
         self.app.set_status("Dashboard updated.")
 
     def _wheel(self, event: tk.Event) -> None:
+        if self.body.winfo_height() <= self.canvas.winfo_height():
+            return
         if getattr(event, "delta", 0):
             step = int(-event.delta / 120) if abs(event.delta) >= 120 else (-1 if event.delta > 0 else 1)
         elif getattr(event, "num", None) == 4:

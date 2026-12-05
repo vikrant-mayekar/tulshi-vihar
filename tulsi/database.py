@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import secrets
 import sqlite3
 import sys
 from dataclasses import dataclass
@@ -94,6 +97,55 @@ class SalesColumn:
     sort_order: int
     is_custom: bool
     counts_toward_net: bool
+
+
+PERMISSION_KEYS: tuple[tuple[str, str], ...] = (
+    ("can_entry", "Enter & Edit Sales / Payments"),
+    ("can_add_line", "Add Lines in Payment Books"),
+    ("can_modify", "Modify Master Names"),
+    ("can_delete", "Delete / Remove Items"),
+    ("can_data_clear", "Data Clear"),
+    ("can_dashboard", "Access Dashboard"),
+    ("can_reports", "View Business Reports & Charts"),
+    ("can_export", "Export CSV"),
+    ("can_backup", "Backup Database"),
+)
+
+
+@dataclass(frozen=True)
+class User:
+    id: int
+    username: str
+    full_name: str
+    role: str
+    can_entry: bool
+    can_add_line: bool
+    can_modify: bool
+    can_delete: bool
+    can_data_clear: bool
+    can_dashboard: bool
+    can_reports: bool
+    can_export: bool
+    can_backup: bool
+
+    def has_permission(self, key: str) -> bool:
+        if self.role == "owner":
+            return True
+        return bool(getattr(self, key, False))
+
+
+def _hash_password(password: str, salt: str | None = None) -> str:
+    chosen_salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), chosen_salt.encode("utf-8"), 120_000)
+    return f"{chosen_salt}${digest.hex()}"
+
+
+def _verify_password(password: str, stored: str) -> bool:
+    if "$" not in stored:
+        return False
+    salt, expected = stored.split("$", 1)
+    candidate = _hash_password(password, salt).split("$", 1)[1]
+    return hmac.compare_digest(candidate, expected)
 
 
 def default_db_path() -> Path:
@@ -243,6 +295,23 @@ class Database:
                 amount_paise INTEGER NOT NULL,
                 PRIMARY KEY (company_id, year, month, day, column_id)
             );
+
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                full_name TEXT NOT NULL,
+                role TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                can_entry INTEGER NOT NULL DEFAULT 1,
+                can_add_line INTEGER NOT NULL DEFAULT 1,
+                can_modify INTEGER NOT NULL DEFAULT 0,
+                can_delete INTEGER NOT NULL DEFAULT 0,
+                can_data_clear INTEGER NOT NULL DEFAULT 0,
+                can_dashboard INTEGER NOT NULL DEFAULT 0,
+                can_reports INTEGER NOT NULL DEFAULT 1,
+                can_export INTEGER NOT NULL DEFAULT 1,
+                can_backup INTEGER NOT NULL DEFAULT 0
+            );
             """
         )
 
@@ -312,6 +381,29 @@ class Database:
         company_rows = self.conn.execute("SELECT id FROM companies ORDER BY sort_order, id").fetchall()
         for row in company_rows:
             self._seed_company_defaults(int(row["id"]))
+
+        has_users = self.conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"] > 0
+        if not has_users:
+            self.conn.execute(
+                """
+                INSERT INTO users (
+                    username, full_name, role, password_hash,
+                    can_entry, can_add_line, can_modify, can_delete,
+                    can_data_clear, can_dashboard, can_reports, can_export, can_backup
+                ) VALUES (?, ?, 'owner', ?, 1, 1, 1, 1, 1, 1, 1, 1, 1)
+                """,
+                ("owner", "OWNER", _hash_password("owner123")),
+            )
+            self.conn.execute(
+                """
+                INSERT INTO users (
+                    username, full_name, role, password_hash,
+                    can_entry, can_add_line, can_modify, can_delete,
+                    can_data_clear, can_dashboard, can_reports, can_export, can_backup
+                ) VALUES (?, ?, 'staff', ?, 1, 1, 0, 0, 0, 0, 1, 1, 0)
+                """,
+                ("staff", "STAFF", _hash_password("staff123")),
+            )
         self.conn.commit()
 
     def _seed_company_defaults(self, company_id: int) -> None:
@@ -975,12 +1067,29 @@ class Database:
 
     def sales_gross_total(self, year: int, month: int, company_id: int = 1) -> tuple[int, bool]:
         rows = self.sales_month(year, month, company_id=company_id)
-        if not rows:
+        cols = self.sales_columns(company_id=company_id)
+        custom_net_ids = {c.id for c in cols if c.is_custom and c.counts_toward_net}
+        custom_vals = self.sales_custom_month(year, month, company_id=company_id) if custom_net_ids else {}
+        if not rows and not custom_vals:
             return 0, False
+        breakdown_keys = ("ac", "non_ac", "take_away", "home_delivery", "pick_up", "rest_app")
+        all_days = set(rows.keys()) | {day for day, _col_id in custom_vals.keys()}
         total = 0
         any_data = False
-        for fields in rows.values():
-            _gst, gross = gst_and_gross(fields["net_sale"])
+        for day in all_days:
+            fields = rows.get(day, {})
+            c_net = 0
+            has_c_net = False
+            for col_id in custom_net_ids:
+                if (day, col_id) in custom_vals:
+                    c_net += custom_vals[(day, col_id)]
+                    has_c_net = True
+            has_breakdown = has_c_net or any(fields.get(k) is not None for k in breakdown_keys)
+            if has_breakdown:
+                net: int | None = sum((fields.get(k) or 0) for k in (*breakdown_keys, "party_bill")) + c_net
+            else:
+                net = fields.get("net_sale")
+            _gst, gross = gst_and_gross(net)
             if gross is not None:
                 total += gross
                 any_data = True
@@ -988,29 +1097,29 @@ class Database:
                 any_data = True
         return total, any_data
 
-    def sales_year_commission(self, year: int, company_id: int = 1) -> int:
-        row = self.conn.execute(
-            """
-            SELECT COALESCE(SUM(delivery_commission), 0) AS total
-            FROM sales
-            WHERE company_id = ? AND year = ?
-            """,
-            (company_id, year),
-        ).fetchone()
+    def _sales_sums(
+        self, fields: tuple[str, ...], year: int, month: int | None = None, company_id: int = 1
+    ) -> int:
+        expr = " + ".join(f"COALESCE({f}, 0)" for f in fields)
+        if month is None:
+            row = self.conn.execute(
+                f"SELECT COALESCE(SUM({expr}), 0) AS total FROM sales WHERE company_id = ? AND year = ?",
+                (company_id, year),
+            ).fetchone()
+        else:
+            row = self.conn.execute(
+                f"SELECT COALESCE(SUM({expr}), 0) AS total FROM sales WHERE company_id = ? AND year = ? AND month = ?",
+                (company_id, year, month),
+            ).fetchone()
         return int(row["total"])
+
+    def sales_year_commission(self, year: int, company_id: int = 1) -> int:
+        return self._sales_sums(("delivery_commission",), year, None, company_id)
 
     def sales_month_commission(self, year: int, month: int, company_id: int = 1) -> int:
-        row = self.conn.execute(
-            """
-            SELECT COALESCE(SUM(delivery_commission), 0) AS total
-            FROM sales
-            WHERE company_id = ? AND year = ? AND month = ?
-            """,
-            (company_id, year, month),
-        ).fetchone()
-        return int(row["total"])
+        return self._sales_sums(("delivery_commission",), year, month, company_id)
 
-    # --- Business Reports (Document 2 Pages 22-23) ---
+    # --- Business Reports (Monthly & Yearly Profit / Loss) ---
 
     def business_report(
         self,
@@ -1019,73 +1128,104 @@ class Database:
         month: int = 1,
         company_id: int = 1,
     ) -> dict:
-        """Build P&L rows (01..12 + custom ledgers) for MONTHLY or YEARLY mode."""
-        ledgers = self.ledger_types(company_id)
+        """Build structured Monthly or Yearly Business Report matching the ledger sheets."""
+        delivery_sale_fields = ("swiggy_delivery", "zomato_delivery", "app_delivery", "other_delivery")
+        digital_ded_fields = ("paytm_deduction", "cards_deduction", "pluxee_deduction", "other_deduction")
+        dine_in_ded_fields = (
+            "swiggy_dineout_deduction",
+            "zomato_dining_deduction",
+            "app_dining_deduction",
+            "other_dining_deduction",
+        )
+        delivery_ded_fields = (
+            "swiggy_delivery_deduction",
+            "zomato_delivery_deduction",
+            "app_delivery_deduction",
+            "other_delivery_deduction",
+        )
+
         if mode == "monthly":
-            gross_sale, _has_sales = self.sales_gross_total(year, month, company_id=company_id)
-            commission = self.sales_month_commission(year, month, company_id=company_id)
+            offline_sale, _ = self.sales_gross_total(year, month, company_id=company_id)
+            m_filter: int | None = month
         elif mode == "yearly":
-            gross_sale = 0
+            offline_sale = 0
             for m in range(1, 13):
                 m_gross, _ = self.sales_gross_total(year, m, company_id=company_id)
-                gross_sale += m_gross
-            commission = self.sales_year_commission(year, company_id=company_id)
+                offline_sale += m_gross
+            m_filter = None
         else:
             raise ValueError(mode)
 
-        rows: list[dict] = []
-        total_expenses = 0
-        max_num = 0
-        for ledger in ledgers:
-            max_num = max(max_num, ledger.number)
-            if ledger.kind == "sales":
-                rows.append(
-                    {
-                        "no": f"{ledger.number:02d}",
-                        "name": ledger.name,
-                        "expense": None,
-                        "income": gross_sale,
-                        "ledger_id": ledger.id,
-                    }
-                )
+        online_delivery_sale = self._sales_sums(delivery_sale_fields, year, m_filter, company_id)
+        digital_deduction = self._sales_sums(digital_ded_fields, year, m_filter, company_id)
+        dine_in_deduction = self._sales_sums(dine_in_ded_fields, year, m_filter, company_id)
+        delivery_deduction = self._sales_sums(delivery_ded_fields, year, m_filter, company_id)
+
+        sales_total = offline_sale + online_delivery_sale
+        deductions_total = digital_deduction + dine_in_deduction + delivery_deduction
+
+        income_rows = [
+            {"no": "01.", "name": "OFF LINE SALE", "amount": offline_sale},
+            {"no": "02.", "name": "ONLINE DELIVERY SALE", "amount": online_delivery_sale},
+        ]
+        deduction_rows = [
+            {"no": "01.", "name": "DIGITAL PAYMENT DEDUCTION", "amount": digital_deduction},
+            {"no": "02.", "name": "ONLINE DINE IN DEDUCTION", "amount": dine_in_deduction},
+            {"no": "03.", "name": "ONLINE DELIVERY DEDUCTION", "amount": delivery_deduction},
+        ]
+
+        payment_ledgers = [l for l in self.ledger_types(company_id) if l.kind != "sales"]
+        payment_rows: list[dict] = []
+        payments_total = 0
+        for idx, ledger in enumerate(payment_ledgers, start=1):
+            if mode == "monthly":
+                amount, _ = self.payment_total(ledger.id, ledger.kind, year, month, company_id=company_id)
             else:
-                if mode == "monthly":
-                    amount, _ = self.payment_total(ledger.id, ledger.kind, year, month, company_id=company_id)
-                else:
-                    amount, _ = self.payment_year_total(ledger.id, ledger.kind, year, company_id=company_id)
-                total_expenses += amount
-                rows.append(
-                    {
-                        "no": f"{ledger.number:02d}",
-                        "name": ledger.name,
-                        "expense": amount,
-                        "income": None,
-                        "ledger_id": ledger.id,
-                    }
-                )
+                amount, _ = self.payment_year_total(ledger.id, ledger.kind, year, company_id=company_id)
+            payments_total += amount
+            payment_rows.append(
+                {
+                    "no": f"{idx:02d}.",
+                    "name": ledger.name,
+                    "amount": amount,
+                    "ledger_id": ledger.id,
+                }
+            )
 
-        # Row 12: COMMISSION (from Summary Report column M: Delivery Commission)
-        comm_no = max(12, max_num + 1)
-        total_expenses += commission
-        rows.append(
-            {
-                "no": f"{comm_no:02d}",
-                "name": "COMMISSION",
-                "expense": commission,
-                "income": None,
-                "ledger_id": "__commission__",
-            }
-        )
+        total_expenses = deductions_total + payments_total
+        final_amount = sales_total - total_expenses
 
-        profit_loss = gross_sale - total_expenses
+        flat_rows: list[dict] = []
+        for item in income_rows:
+            flat_rows.append({"kind": "item", "no": item["no"], "name": item["name"], "inner": item["amount"], "outer": None})
+        flat_rows.append({"kind": "subtotal", "no": "", "name": "TOTAL", "inner": None, "outer": sales_total})
+
+        flat_rows.append({"kind": "section", "no": "Less :-", "name": "", "inner": None, "outer": None})
+        for item in deduction_rows:
+            flat_rows.append({"kind": "item", "no": item["no"], "name": item["name"], "inner": item["amount"], "outer": None})
+        flat_rows.append({"kind": "subtotal", "no": "", "name": "TOTAL", "inner": None, "outer": deductions_total})
+
+        flat_rows.append({"kind": "section", "no": "Less :-", "name": "", "inner": None, "outer": None})
+        for item in payment_rows:
+            flat_rows.append({"kind": "item", "no": item["no"], "name": item["name"], "inner": item["amount"], "outer": None})
+        flat_rows.append({"kind": "subtotal", "no": "", "name": "TOTAL", "inner": None, "outer": payments_total})
+
         return {
             "mode": mode,
             "year": year,
             "month": month,
-            "rows": rows,
-            "sales_total": gross_sale,
+            "income_rows": income_rows,
+            "deduction_rows": deduction_rows,
+            "payment_rows": payment_rows,
+            "rows": flat_rows,
+            "offline_sale": offline_sale,
+            "online_delivery_sale": online_delivery_sale,
+            "sales_total": sales_total,
+            "deductions_total": deductions_total,
+            "payments_total": payments_total,
             "total_expenses": total_expenses,
-            "profit_loss": profit_loss,
+            "profit_loss": final_amount,
+            "final_amount": final_amount,
         }
 
     # --- Data Clear (Document 2 Page 2: Owner only in UI) ---
@@ -1163,3 +1303,196 @@ class Database:
                 self.conn.backup(target)
         finally:
             target.close()
+
+    # --- Users, Roles & Permissions (Owner & Staff) ---
+
+    def _row_to_user(self, row: sqlite3.Row) -> User:
+        return User(
+            id=int(row["id"]),
+            username=row["username"],
+            full_name=row["full_name"],
+            role=row["role"],
+            can_entry=bool(row["can_entry"]),
+            can_add_line=bool(row["can_add_line"]),
+            can_modify=bool(row["can_modify"]),
+            can_delete=bool(row["can_delete"]),
+            can_data_clear=bool(row["can_data_clear"]),
+            can_dashboard=bool(row["can_dashboard"]),
+            can_reports=bool(row["can_reports"]),
+            can_export=bool(row["can_export"]),
+            can_backup=bool(row["can_backup"]),
+        )
+
+    def users(self) -> list[User]:
+        rows = self.conn.execute(
+            "SELECT * FROM users ORDER BY CASE WHEN role = 'owner' THEN 0 ELSE 1 END, id"
+        ).fetchall()
+        return [self._row_to_user(row) for row in rows]
+
+    def get_user(self, user_id: int) -> User:
+        row = self.conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if row is None:
+            raise KeyError(user_id)
+        return self._row_to_user(row)
+
+    def authenticate(self, username: str, password: str) -> User | None:
+        clean = username.strip().lower()
+        row = self.conn.execute(
+            "SELECT * FROM users WHERE lower(username) = ?", (clean,)
+        ).fetchone()
+        if row is None:
+            return None
+        if not _verify_password(password, row["password_hash"]):
+            return None
+        return self._row_to_user(row)
+
+    def has_default_credentials(self) -> bool:
+        """Return True if either default seeded password is still active."""
+        for uname, pwd in (("owner", "owner123"), ("staff", "staff123")):
+            row = self.conn.execute(
+                "SELECT password_hash FROM users WHERE lower(username) = ?", (uname,)
+            ).fetchone()
+            if row is not None and _verify_password(pwd, row["password_hash"]):
+                return True
+        return False
+
+    def add_user(
+        self,
+        username: str,
+        full_name: str,
+        role: str,
+        password: str,
+        permissions: dict[str, bool] | None = None,
+    ) -> User:
+        clean_user = " ".join(username.strip().split()).lower()
+        clean_name = " ".join(full_name.strip().split()).upper() or clean_user.upper()
+        if not clean_user:
+            raise ValueError("Username cannot be blank")
+        if role not in {"owner", "staff"}:
+            raise ValueError("Role must be owner or staff")
+        if len(password) < 4:
+            raise ValueError("Password must be at least 4 characters")
+        exists = self.conn.execute(
+            "SELECT 1 FROM users WHERE lower(username) = ?", (clean_user,)
+        ).fetchone()
+        if exists is not None:
+            raise ValueError("That username already exists")
+
+        if role == "owner":
+            perms = {k: True for k, _lbl in PERMISSION_KEYS}
+        else:
+            defaults = {
+                "can_entry": True,
+                "can_add_line": True,
+                "can_modify": False,
+                "can_delete": False,
+                "can_data_clear": False,
+                "can_dashboard": False,
+                "can_reports": True,
+                "can_export": True,
+                "can_backup": False,
+            }
+            if permissions:
+                defaults.update({k: bool(v) for k, v in permissions.items() if k in defaults})
+            perms = defaults
+
+        cursor = self.conn.execute(
+            """
+            INSERT INTO users (
+                username, full_name, role, password_hash,
+                can_entry, can_add_line, can_modify, can_delete,
+                can_data_clear, can_dashboard, can_reports, can_export, can_backup
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                clean_user,
+                clean_name,
+                role,
+                _hash_password(password),
+                int(perms["can_entry"]),
+                int(perms["can_add_line"]),
+                int(perms["can_modify"]),
+                int(perms["can_delete"]),
+                int(perms["can_data_clear"]),
+                int(perms["can_dashboard"]),
+                int(perms["can_reports"]),
+                int(perms["can_export"]),
+                int(perms["can_backup"]),
+            ),
+        )
+        self.conn.commit()
+        return self.get_user(int(cursor.lastrowid))
+
+    def update_user_permissions(
+        self,
+        user_id: int,
+        permissions: dict[str, bool],
+        *,
+        full_name: str | None = None,
+        role: str | None = None,
+    ) -> User:
+        user = self.get_user(user_id)
+        new_role = role if role in {"owner", "staff"} else user.role
+        if user.role == "owner" and new_role == "staff":
+            owner_count = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM users WHERE role = 'owner'"
+            ).fetchone()["n"]
+            if owner_count <= 1:
+                raise ValueError("At least one Owner account must remain")
+        new_name = (
+            " ".join(full_name.strip().split()).upper()
+            if full_name is not None and full_name.strip()
+            else user.full_name
+        )
+        if new_role == "owner":
+            perms = {k: True for k, _lbl in PERMISSION_KEYS}
+        else:
+            perms = {
+                k: bool(permissions.get(k, getattr(user, k)))
+                for k, _lbl in PERMISSION_KEYS
+            }
+        self.conn.execute(
+            """
+            UPDATE users SET
+                full_name = ?, role = ?,
+                can_entry = ?, can_add_line = ?, can_modify = ?, can_delete = ?,
+                can_data_clear = ?, can_dashboard = ?, can_reports = ?, can_export = ?, can_backup = ?
+            WHERE id = ?
+            """,
+            (
+                new_name,
+                new_role,
+                int(perms["can_entry"]),
+                int(perms["can_add_line"]),
+                int(perms["can_modify"]),
+                int(perms["can_delete"]),
+                int(perms["can_data_clear"]),
+                int(perms["can_dashboard"]),
+                int(perms["can_reports"]),
+                int(perms["can_export"]),
+                int(perms["can_backup"]),
+                user_id,
+            ),
+        )
+        self.conn.commit()
+        return self.get_user(user_id)
+
+    def set_user_password(self, user_id: int, new_password: str) -> None:
+        if len(new_password) < 4:
+            raise ValueError("Password must be at least 4 characters")
+        self.conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (_hash_password(new_password), user_id),
+        )
+        self.conn.commit()
+
+    def delete_user(self, user_id: int) -> None:
+        user = self.get_user(user_id)
+        if user.role == "owner":
+            owner_count = self.conn.execute(
+                "SELECT COUNT(*) AS n FROM users WHERE role = 'owner'"
+            ).fetchone()["n"]
+            if owner_count <= 1:
+                raise ValueError("At least one Owner account must remain")
+        self.conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        self.conn.commit()

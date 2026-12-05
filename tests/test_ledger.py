@@ -13,7 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tulsi.catalog import DEFAULT_COMPANIES, LEDGERS, SEED_LINES
 from tulsi.database import Database
-from tulsi.exporting import business_report_csv, online_sheet_csv, payments_csv, sales_csv, summary_csv
+from tulsi.exporting import (
+    business_report_csv,
+    gst_report_csv,
+    online_sheet_csv,
+    payments_csv,
+    sales_csv,
+    summary_csv,
+)
 from tulsi.money import AmountError, format_plain, format_rupees, gst_and_gross, parse_rupees
 from tulsi.periods import add_months, days_in_month, period_key, period_match, weeks_in_month, year_match
 from tulsi.summary_math import compute_summary_report
@@ -278,28 +285,105 @@ class DatabaseTests(unittest.TestCase):
         self.assertIn("BANK", online_sheet_csv(self.db, "digital", 2026, 1))
         self.assertIn("195.00", online_sheet_csv(self.db, "digital", 2026, 1))
 
+        # GST Report Download (A to K) + (P to AB): omits L..O and X
+        gst_text = gst_report_csv(self.db, 2026, 1)
+        self.assertIn("GROSS SALE", gst_text)
+        self.assertIn("PAYTM", gst_text)
+        self.assertIn("SWIGGY DEL.", gst_text)
+        self.assertNotIn("BILL CANCEL", gst_text)
+        self.assertNotIn("DAILY EXP.", gst_text)
+        self.assertNotIn("BOTTOM AMOUNT", gst_text)
+        self.assertIn("195.00", gst_text)
+
+    def test_gst_report_deduction_balance_table_from_sheet(self) -> None:
+        # Matches handwritten sheet: PAYTM 1000-50=950, CC 500-25=475, PLUXEE 350-25=325, OTHER 900-50=850
+        self.db.set_sales_field(2026, 1, 1, "paytm", 100_000)
+        self.db.set_sales_field(2026, 1, 1, "paytm_deduction", 5_000)
+        self.db.set_sales_field(2026, 1, 1, "cards", 50_000)
+        self.db.set_sales_field(2026, 1, 1, "cards_deduction", 2_500)
+        self.db.set_sales_field(2026, 1, 1, "pluxee", 35_000)
+        self.db.set_sales_field(2026, 1, 1, "pluxee_deduction", 2_500)
+        self.db.set_sales_field(2026, 1, 1, "other", 90_000)
+        self.db.set_sales_field(2026, 1, 1, "other_deduction", 5_000)
+
+        rep = compute_summary_report(self.db, 2026, 1, company_id=1)
+        self.assertEqual(rep.balances["paytm"], 95_000)
+        self.assertEqual(rep.balances["cards"], 47_500)
+        self.assertEqual(rep.balances["pluxee"], 32_500)
+        self.assertEqual(rep.balances["other"], 85_000)
+
+        csv_text = gst_report_csv(self.db, 2026, 1)
+        self.assertIn("950.00", csv_text)
+        self.assertIn("475.00", csv_text)
+        self.assertIn("325.00", csv_text)
+        self.assertIn("850.00", csv_text)
+
     def test_business_report_and_data_clear(self) -> None:
-        self.db.set_sales_field(2026, 1, 1, "net_sale", 100_000)  # gross 105_000
-        self.db.set_sales_field(2026, 1, 1, "delivery_commission", 5_000)
+        self.db.set_sales_field(2026, 1, 1, "net_sale", 100_000)  # offline gross 105_000
+        self.db.set_sales_field(2026, 1, 1, "swiggy_delivery", 50_000)  # online delivery sale 50_000
+        self.db.set_sales_field(2026, 1, 1, "paytm_deduction", 2_000)
+        self.db.set_sales_field(2026, 1, 1, "zomato_dining_deduction", 1_000)
+        self.db.set_sales_field(2026, 1, 1, "swiggy_delivery_deduction", 3_000)
         temple = self.db.categories("daily")[0]
         self.db.set_payment("daily", period_key("daily", 2026, 1, day=1), temple.id, 20_000)
         tax_cat = self.db.categories("taxes")[0]
         self.db.set_payment("taxes", period_key("monthly", 2026, 1), tax_cat.id, 10_000)
 
         rep_m = self.db.business_report("monthly", 2026, 1, company_id=1)
-        self.assertEqual(rep_m["sales_total"], 105_000)
-        # Expenses = 20_000 (daily) + 10_000 (taxes) + 5_000 (commission) = 35_000
-        self.assertEqual(rep_m["total_expenses"], 35_000)
-        self.assertEqual(rep_m["profit_loss"], 70_000)
-        self.assertIn("PROFIT / LOSS", business_report_csv(self.db, "monthly", 2026, 1))
+        self.assertEqual(rep_m["offline_sale"], 105_000)
+        self.assertEqual(rep_m["online_delivery_sale"], 50_000)
+        self.assertEqual(rep_m["sales_total"], 155_000)
+        self.assertEqual(rep_m["deductions_total"], 6_000)
+        self.assertEqual(rep_m["payments_total"], 30_000)
+        # Total (-) = 6_000 (deductions) + 30_000 (payments) = 36_000
+        self.assertEqual(rep_m["total_expenses"], 36_000)
+        self.assertEqual(rep_m["final_amount"], 119_000)
+        self.assertEqual(rep_m["profit_loss"], 119_000)
+
+        csv_text = business_report_csv(self.db, "monthly", 2026, 1)
+        self.assertIn("OFF LINE SALE", csv_text)
+        self.assertIn("ONLINE DELIVERY SALE", csv_text)
+        self.assertIn("DIGITAL PAYMENT DEDUCTION", csv_text)
+        self.assertIn("ONLINE DINE IN DEDUCTION", csv_text)
+        self.assertIn("ONLINE DELIVERY DEDUCTION", csv_text)
+        self.assertIn("Total (-)", csv_text)
+        self.assertIn("Final Amount", csv_text)
 
         rep_y = self.db.business_report("yearly", 2026, company_id=1)
-        self.assertEqual(rep_y["profit_loss"], 70_000)
+        self.assertEqual(rep_y["final_amount"], 119_000)
 
         self.db.clear_data("sales_month", company_id=1, year=2026, month=1)
         self.assertEqual(self.db.sales_month(2026, 1), {})
         self.db.clear_data("company_transactions", company_id=1)
         self.assertEqual(self.db.payment_total("daily", "daily", 2026, 1)[0], 0)
+
+    def test_users_roles_and_permissions(self) -> None:
+        users = self.db.users()
+        self.assertEqual([u.username for u in users], ["owner", "staff"])
+        owner = self.db.authenticate("owner", "owner123")
+        self.assertIsNotNone(owner)
+        self.assertTrue(owner.has_permission("can_delete"))
+        self.assertTrue(owner.has_permission("can_data_clear"))
+
+        staff = self.db.authenticate("staff", "staff123")
+        self.assertIsNotNone(staff)
+        self.assertTrue(staff.has_permission("can_entry"))
+        self.assertFalse(staff.has_permission("can_delete"))
+        self.assertFalse(staff.has_permission("can_data_clear"))
+        self.assertFalse(staff.has_permission("can_dashboard"))
+        self.assertIsNone(self.db.authenticate("staff", "wrongpass"))
+
+        # Add custom staff user and toggle permission
+        cashier = self.db.add_user("cashier", "Cashier One", "staff", "pass1234", {"can_delete": False})
+        self.assertFalse(cashier.has_permission("can_delete"))
+        updated = self.db.update_user_permissions(cashier.id, {"can_delete": True, "can_dashboard": True})
+        self.assertTrue(updated.has_permission("can_delete"))
+        self.assertTrue(updated.has_permission("can_dashboard"))
+        self.db.set_user_password(cashier.id, "newpass9")
+        self.assertIsNotNone(self.db.authenticate("cashier", "newpass9"))
+        self.db.delete_user(cashier.id)
+        with self.assertRaises(ValueError):
+            self.db.delete_user(owner.id)
 
     def test_sales_and_payments_stay_on_their_own_pages(self) -> None:
         self.db.set_sales_field(2026, 1, 1, "net_sale", 100_000)
@@ -381,7 +465,7 @@ class ScreenTests(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         from tulsi.app import TulsiApp
 
-        self.app = TulsiApp(Path(self.dir.name) / "screen.db")
+        self.app = TulsiApp(Path(self.dir.name) / "screen.db", require_login=False)
         self.app.withdraw()
         self.app.update()
 
@@ -459,6 +543,12 @@ class ScreenTests(unittest.TestCase):
         self.app.view.entries[(1, "paytm_deduction")].commit()
         self.assertEqual(self.app.view.bank_labels[(1, "paytm_bank")].cget("text"), "475.00")
 
+        # GST Report Download screen
+        self.app.open_gst_report()
+        self.app.update()
+        self.assertEqual(self.app.view.total_labels["gross_sale"].cget("text"), "1,050.00")
+        self.assertEqual(self.app.view.bal_labels["paytm"].cget("text"), "475.00")
+
         # Dashboard & Role restriction
         self.app.open_dashboard("companies")
         self.app.update()
@@ -469,16 +559,73 @@ class ScreenTests(unittest.TestCase):
         self.app.set_role("owner")
         self.assertTrue(self.app.require_owner("delete"))
 
-        # Reports Table & Graphics/Trend
+        # Reports Table & Graphics/Trend (1050.00 sales - 25.00 paytm deduction = 1025.00)
         self.app.open_reports("table")
         self.app.update()
-        self.assertEqual(self.app.view.pl_lbl.cget("text"), "₹ 1,050.00")
+        self.assertEqual(self.app.view.tot_inc_lbl.cget("text"), "₹ 1,050.00")
+        self.assertEqual(self.app.view.tot_exp_lbl.cget("text"), "₹ 25.00")
+        self.assertEqual(self.app.view.pl_lbl.cget("text"), "₹ 1,025.00")
         self.app.open_reports("chart")
         self.app.update()
         self.app.view.mode_var.set("YEARLY")
         self.app.view._refresh()
         self.app.update()
         self.assertGreater(len(self.app.view._chart_hitboxes), 0)
+
+    def test_login_roles_permissions_and_all_menus(self) -> None:
+        from tulsi.app import TulsiApp
+        from tulsi.home import HomeFrame
+        from tulsi.login import LoginFrame
+
+        login_dir = tempfile.TemporaryDirectory()
+        try:
+            app = TulsiApp(Path(login_dir.name) / "auth.db", require_login=True)
+            app.withdraw()
+            app.update()
+            self.assertIsInstance(app.view, LoginFrame)
+            self.assertFalse(app.login("staff", "bad"))
+            self.assertTrue(app.login("staff", "staff123"))
+            self.assertIsInstance(app.view, HomeFrame)
+            self.assertFalse(app.is_owner)
+
+            # Staff cannot open Dashboard or Delete
+            with patch("tulsi.app.messagebox.showwarning") as warn:
+                app.open_dashboard("companies")
+                warn.assert_called_once()
+            self.assertIsInstance(app.view, HomeFrame)
+
+            # Logout and log in as Owner
+            app.logout()
+            self.assertIsInstance(app.view, LoginFrame)
+            self.assertTrue(app.login("owner", "owner123"))
+            self.assertTrue(app.is_owner)
+
+            # Verify all menus exist in menubar
+            menubar = app.nametowidget(app["menu"])
+            labels = [
+                menubar.entrycget(i, "label")
+                for i in range(menubar.index("end") + 1)
+                if menubar.type(i) != "tearoff"
+            ]
+            self.assertEqual(labels, ["File", "Ledgers", "Summary & Online", "Reports", "Manage"])
+
+            # Verify all 11 ledgers and Users & Permissions open cleanly
+            for ledger in app.db.ledger_types(app.company_id):
+                app.open_ledger(ledger.id)
+                app.update()
+                if ledger.kind != "sales":
+                    first_id = app.view.categories[0].id
+                    self.assertEqual(app.view.row_frames[first_id].winfo_y(), 0)
+            app.open_dashboard("users")
+            app.update()
+            self.assertGreaterEqual(len(app.view.row_items), 2)
+        finally:
+            try:
+                app.db.close()
+                app.destroy()
+            except Exception:
+                pass
+            login_dir.cleanup()
 
 
 if __name__ == "__main__":

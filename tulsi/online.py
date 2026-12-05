@@ -261,6 +261,8 @@ class OnlineBusinessFrame(tk.Frame):
             on_change=self.recalculate,
         )
         entry.place(x=5, y=4, width=COL_W - 10, height=ROW_H - 8)
+        if not self.app.has_permission("can_entry"):
+            entry.configure(state="readonly")
         entry.bind("<Return>", lambda _event, d=day, k=key: self._move(d, k, 1))
         entry.bind("<Down>", lambda _event, d=day, k=key: self._move(d, k, 1))
         entry.bind("<Up>", lambda _event, d=day, k=key: self._move(d, k, -1))
@@ -347,6 +349,8 @@ class OnlineBusinessFrame(tk.Frame):
             self._yview("scroll", step, "units")
 
     def _export(self) -> None:
+        if not self.app.require_permission("can_export", "export CSV files"):
+            return
         if not self.commit_edits():
             return
         title = sheet_title(self.year, self.month)
